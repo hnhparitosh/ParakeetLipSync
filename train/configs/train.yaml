@@ -1,7 +1,7 @@
 # Phase 1 bootstrap training config (speechocean762).
 model:
   name: openai/whisper-base   # encoder only; d_model=512 read from config
-  freeze_encoder_steps: 1000  # warmup with frozen encoder, then unfreeze
+  freeze_encoder_steps: 500   # short warmup with frozen encoder, then unfreeze
   gradient_checkpointing: true
 
 data:
@@ -15,8 +15,8 @@ training:
   gradient_accumulation_steps: 2
   learning_rate: 1.0e-4
   weight_decay: 0.01
-  warmup_steps: 1000
-  epochs: 10
+  warmup_steps: 500
+  epochs: 15
   fp16: true
   num_workers: 4              # keep modest on Windows
   blank_id: 0

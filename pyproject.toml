@@ -13,25 +13,6 @@ dependencies = [
     "pillow>=10.0.0",
 ]
 
-[project.optional-dependencies]
-# Model training stack (see train/PLAN.md). Install with: uv sync --extra train
-train = [
-    "torch",
-    "torchaudio",
-    "transformers",
-    "accelerate",
-    "datasets",
-    "jiwer",
-    "evaluate",
-    "hydra-core",
-    "omegaconf",
-    "tensorboard",
-    "tqdm",
-    "pyctcdecode",
-    "pandas",
-    "g2p-en",
-]
-
 [project.scripts]
 parakeet = "parakeet_lipsync.main:main"
 
