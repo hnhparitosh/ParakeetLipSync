@@ -1,0 +1,17 @@
+# Inference / export config.
+model:
+  name: openai/whisper-base
+  checkpoint: train/checkpoints/best.pt
+
+decode:
+  method: greedy   # greedy | beam (beam = pyctcdecode, Phase 2)
+  beam_width: 50
+
+audio:
+  sample_rate: 16000
+
+output:
+  vocab_path: train/vocab/phoneme_vocab.json
+  viseme_map_path: train/vocab/viseme_map.json
+  frame_duration: 0.02       # 50 fps Whisper encoder frames
+  merge_adjacent_visemes: true

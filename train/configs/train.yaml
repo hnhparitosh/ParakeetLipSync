@@ -1,0 +1,28 @@
+# Phase 1 bootstrap training config (speechocean762).
+model:
+  name: openai/whisper-base   # encoder only; d_model=512 read from config
+  freeze_encoder_steps: 1000  # warmup with frozen encoder, then unfreeze
+  gradient_checkpointing: true
+
+data:
+  dataset: mispeech/speechocean762
+  sample_rate: 16000
+  min_phone_accuracy: 0       # 0 = keep all phones; raise to filter L2 noise
+  vocab_path: train/vocab/phoneme_vocab.json
+
+training:
+  batch_size: 8
+  gradient_accumulation_steps: 2
+  learning_rate: 1.0e-4
+  weight_decay: 0.01
+  warmup_steps: 1000
+  epochs: 10
+  fp16: true
+  num_workers: 4              # keep modest on Windows
+  blank_id: 0
+  zero_infinity: true
+  output_dir: train/checkpoints
+
+logging:
+  tensorboard_dir: train/runs
+  log_every: 50
