@@ -77,7 +77,23 @@ uv run python -m parakeet_lipsync.main
 - [ ] Editable timeline for manual corrections
 - [ ] Custom phoneme-to-mouth-shape mappings
 - [ ] Batch processing multiple files
-- [ ] Custom model support (replace Allosaurus)
+- [x] Custom model support (Whisper-CTC backend — see below)
+
+## Phoneme Backends
+
+Pick the recognizer from the **Model** dropdown in the app toolbar:
+
+- **Allosaurus** (default) — pretrained, no setup required.
+- **Custom** — the project's own Whisper-encoder + CTC model (see
+  [`train/PLAN.md`](train/PLAN.md)). Requires the `model` extra and a trained
+  checkpoint at `train/checkpoints/best.pt` (override with `PARAKEET_MODEL_CKPT`).
+  If the custom model can't load or errors, the app **falls back to Allosaurus**
+  automatically.
+
+```bash
+uv sync --extra model      # adds transformers (torch already present via allosaurus)
+uv run --extra model parakeet
+```
 
 ## Tech Stack
 

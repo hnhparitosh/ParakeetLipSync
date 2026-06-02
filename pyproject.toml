@@ -13,6 +13,14 @@ dependencies = [
     "pillow>=10.0.0",
 ]
 
+[project.optional-dependencies]
+# Custom Whisper-CTC backend (PARAKEET_BACKEND=whisper). torch arrives via
+# allosaurus; this only adds the inference-time transformers dependency.
+# Install with: uv sync --extra model
+model = [
+    "transformers>=4.40",
+]
+
 [project.scripts]
 parakeet = "parakeet_lipsync.main:main"
 

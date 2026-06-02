@@ -8,7 +8,11 @@ from allosaurus.app import read_recognizer
 from parakeet_lipsync.models import PhonemeStep, RecognitionResult
 
 
-# IPA to Preston-Blair mouth shape mapping
+# IPA -> Preston-Blair mouth shape mapping.
+# Derived from papagayo-ng's ipa_cmu.json composed with preston_blair.json's
+# cmu_39_phoneme_conversion (the authoritative Preston-Blair grouping, which keeps
+# CH/JH/SH/ZH on WQ for lip protrusion, D/T/K/G on E, R on L, etc.).
+# Keep in sync with ../../ipa_preston_blair.json (used by the custom-model viseme map).
 IPA_PRESTON_BLAIR_MAP = {
     "b": "MBP", "ʧ": "WQ", "d": "E", "ð": "L", "f": "FV", "g": "E",
     "h": "E", "ʤ": "WQ", "k": "E", "l": "L", "m": "MBP", "n": "etc",
@@ -16,9 +20,9 @@ IPA_PRESTON_BLAIR_MAP = {
     "θ": "E", "v": "FV", "w": "WQ", "j": "E", "z": "etc", "ʒ": "WQ",
     "ɑ": "AI", "æ": "AI", "ə": "E", "ʌ": "E", "ɔ": "O", "ɛ": "E",
     "ɚ": "WQ", "ɝ": "WQ", "ɪ": "AI", "i": "E", "ʊ": "U", "u": "U",
-    "aʊ": "WQ", "aɪ": "AI", "eɪ": "E", "oʊ": "WQ", "o": "O", "ɔɪ": "WQ",
+    "aʊ": "U", "aɪ": "AI", "eɪ": "E", "oʊ": "WQ", "o": "WQ", "ɔɪ": "WQ",
     "e": "E", "a": "AI", "ʔ": "rest", "ɒ": "O", "ɯ": "U", "ɹ": "L",
-    "ɻ": "L", "-": "rest", "ɡ": "E", "x": "N"
+    "ɻ": "L", "-": "rest", "ɡ": "E", "x": "etc"
 }
 
 

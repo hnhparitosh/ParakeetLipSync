@@ -16,7 +16,8 @@ class ParakeetApp:
 
     def __init__(self):
         self.audio_player = AudioPlayer()
-        self.recognizer = PhonemeRecognizer()
+        self.backend = "allosaurus"      # "allosaurus" | "custom" (selected in UI)
+        self._recognizers: dict = {}     # lazily created, cached per backend
 
         self.current_file: Optional[str] = None
         self.lipsync_result: Optional[RecognitionResult] = None
@@ -49,6 +50,21 @@ class ParakeetApp:
         # Set up audio player callbacks
         self.audio_player.set_position_callback(self._on_position_update)
         self.audio_player.set_finished_callback(self._on_playback_finished)
+
+    def _get_recognizer(self, name: str):
+        """Lazily create and cache the recognizer for a backend.
+
+        ``name`` "custom" -> WhisperCTCRecognizer, else Allosaurus. Importing the
+        custom backend may raise (missing 'model' extra); the caller handles the
+        fallback to Allosaurus.
+        """
+        if name not in self._recognizers:
+            if name == "custom":
+                from parakeet_lipsync.whisper_recognizer import WhisperCTCRecognizer
+                self._recognizers[name] = WhisperCTCRecognizer()
+            else:
+                self._recognizers[name] = PhonemeRecognizer()
+        return self._recognizers[name]
 
     def run(self):
         """Run the application."""
@@ -189,6 +205,15 @@ class ParakeetApp:
                     max_value=60,
                     width=80,
                     callback=self._on_fps_changed
+                )
+                dpg.add_spacer(width=20)
+                dpg.add_text("Model:")
+                dpg.add_combo(
+                    ("Allosaurus", "Custom"),
+                    default_value="Allosaurus",
+                    width=120,
+                    tag="backend_combo",
+                    callback=self._on_backend_changed,
                 )
                 dpg.add_spacer(width=20)
                 dpg.add_text("No audio loaded. Press Ctrl+O to open.", tag=self.file_label_tag)
@@ -591,8 +616,18 @@ class ParakeetApp:
         """Handle FPS change."""
         self.fps = app_data
 
+    def _on_backend_changed(self, sender, app_data):
+        """Handle model backend selection from the dropdown."""
+        self.backend = "custom" if app_data == "Custom" else "allosaurus"
+        print(f"Backend set to: {self.backend}")
+
     def _on_process(self):
-        """Process audio for phoneme recognition."""
+        """Process audio for phoneme recognition.
+
+        Uses the backend chosen in the dropdown. When "Custom" is selected and the
+        Whisper-CTC model fails (missing extra/checkpoint or a runtime error), it
+        falls back to Allosaurus automatically.
+        """
         if not self.current_file:
             return
 
@@ -612,7 +647,27 @@ class ParakeetApp:
             dpg.configure_item(self.process_btn_tag, enabled=True, label="Process Audio")
             print(f"Processing error: {error}")
 
-        self.recognizer.recognize_async(self.current_file, on_complete, on_error)
+        def run(name: str, fallback: bool):
+            try:
+                recognizer = self._get_recognizer(name)
+            except Exception as e:  # e.g. custom backend not importable
+                handle_failure(e, fallback)
+                return
+            on_err = (lambda e: handle_failure(e, fallback=True)) if fallback else on_error
+            recognizer.recognize_async(self.current_file, on_complete, on_err)
+
+        def handle_failure(error: Exception, fallback: bool):
+            if fallback:
+                print(f"Custom model unavailable ({error}); falling back to Allosaurus.")
+                dpg.set_value(
+                    self.output_text_tag,
+                    f"Custom model unavailable ({error}).\nFalling back to Allosaurus...",
+                )
+                run("allosaurus", fallback=False)
+            else:
+                on_error(error)
+
+        run("custom", fallback=True) if self.backend == "custom" else run("allosaurus", fallback=False)
 
     def _on_save_text(self, sender, app_data):
         """Save lipsync output as text file."""

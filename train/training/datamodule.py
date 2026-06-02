@@ -4,9 +4,10 @@ Computes log-mel features with `WhisperFeatureExtractor` (stock 30 s / 3000-fram
 window for the bootstrap) and builds the tensors `torch.nn.CTCLoss` expects:
 concatenated targets plus `input_lengths` / `target_lengths`.
 
-The Whisper encoder always emits 1500 frames regardless of clip length, so
-`input_lengths` is a constant 1500 (trailing padding frames are learned as blank
-- the known 30 s-window tension documented in PLAN.md).
+The Whisper encoder always emits 1500 frames (30 s window) regardless of clip
+length, but `input_lengths` is the *real* per-clip frame count (samples // 320)
+so CTC ignores the padding region. Feeding the full 1500 makes <blank> the
+trivial loss minimiser (blank-collapse). See PLAN.md's 30 s-window note.
 """
 
 from __future__ import annotations
