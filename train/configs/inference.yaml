@@ -4,7 +4,10 @@ model:
   checkpoint: train/checkpoints/best.pt
 
 decode:
-  method: greedy   # greedy | beam (beam = pyctcdecode, Phase 2)
+  # The viseme timeline needs frame-level timing, which only greedy CTC collapse
+  # provides, so export always decodes greedy. Beam search (pyctcdecode) refines
+  # the phoneme *sequence* for PER and is exposed via scripts/eval_boundaries.py.
+  method: greedy
   beam_width: 50
 
 audio:

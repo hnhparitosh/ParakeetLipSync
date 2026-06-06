@@ -1,0 +1,36 @@
+# Phase 2 training config: speechocean762 + MFA-aligned LibriSpeech/VCTK.
+# Continues from the Phase 1 bootstrap with real native-English data. Boundaries
+# (phone_spans) ride along in the aligned datasets but the CTC loss only uses
+# phone_ids; boundary error is measured separately (scripts/eval_boundaries.py).
+model:
+  name: openai/whisper-base
+  freeze_encoder_steps: 0     # encoder already warmed up in Phase 1; train end-to-end
+  gradient_checkpointing: true
+
+data:
+  dataset: mispeech/speechocean762
+  sample_rate: 16000
+  min_phone_accuracy: 0
+  vocab_path: train/vocab/phoneme_vocab.json
+  # Saved datasets from train.preprocessing.prepare_aligned. Hold one corpus out
+  # of this list for boundary/PER eval (scripts/eval_boundaries.py).
+  aligned_dirs:
+    - train/data/librispeech_aligned_ds
+
+training:
+  batch_size: 8
+  gradient_accumulation_steps: 2
+  learning_rate: 5.0e-5         # lower LR for continued/native-data training
+  weight_decay: 0.01
+  warmup_steps: 500
+  epochs: 10
+  fp16: true
+  num_workers: 4
+  blank_id: 0
+  zero_infinity: true
+  output_dir: train/checkpoints
+  init_from: train/checkpoints/best.pt   # warm-start from the Phase 1 checkpoint
+
+logging:
+  tensorboard_dir: train/runs
+  log_every: 50

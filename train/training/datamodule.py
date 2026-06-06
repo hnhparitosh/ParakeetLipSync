@@ -19,10 +19,17 @@ import librosa
 import numpy as np
 import soundfile as sf
 import torch
+from datasets import concatenate_datasets, load_from_disk
 from torch.utils.data import DataLoader
 from transformers import WhisperFeatureExtractor
 
 from train.preprocessing.prepare_speechocean762 import build_dataset
+
+# Columns every CTC training dataset must share so heterogeneous corpora
+# (speechocean762 + MFA-aligned LibriSpeech/VCTK) can be concatenated. The
+# collator only needs the audio and the target ids; per-corpus extras
+# (phone_spans, speaker, text) are dropped for training.
+_CTC_COLUMNS = ("audio", "phone_ids")
 
 ENCODER_FRAMES = 1500  # whisper-base encoder output length for a 30 s window
 SAMPLES_PER_FRAME = 320  # 16 kHz / 50 fps encoder rate -> 320 samples per output frame
@@ -82,13 +89,49 @@ class CTCCollator:
         }
 
 
+def _project_ctc(ds):
+    """Keep only the columns the CTC collator needs, so corpora concatenate."""
+    drop = [c for c in ds.column_names if c not in _CTC_COLUMNS]
+    return ds.remove_columns(drop)
+
+
+def _load_aligned_for_training(aligned_dirs, vocab: dict):
+    """Load saved MFA-aligned datasets (prepare_aligned.py) for CTC training.
+
+    Only `audio` + `phone_ids` are kept; boundaries (`phone_spans`) are used by
+    the separate boundary evaluator, not the CTC loss.
+    """
+    datasets = []
+    for path in aligned_dirs:
+        ds = load_from_disk(str(path))
+        datasets.append(_project_ctc(ds))
+    return datasets
+
+
 def build_dataloaders(cfg, vocab: dict):
-    """Return (train_loader, eval_loader) for the speechocean762 splits."""
+    """Return (train_loader, eval_loader).
+
+    Phase 1: the speechocean762 train/test splits. Phase 2: if
+    `cfg.data.aligned_dirs` is set, the MFA-aligned corpora (LibriSpeech/VCTK)
+    are concatenated onto the speechocean762 train split for the CTC loss; eval
+    PER stays on the speechocean762 test split for cross-phase continuity
+    (native-English PER/boundary error is reported separately via
+    `scripts/eval_boundaries.py`).
+    """
     fe = WhisperFeatureExtractor.from_pretrained(cfg.model.name)
     collator = CTCCollator(fe, sample_rate=cfg.data.sample_rate)
 
     train_ds = build_dataset("train", cfg.data.min_phone_accuracy, vocab)
     eval_ds = build_dataset("test", cfg.data.min_phone_accuracy, vocab)
+
+    aligned_dirs = cfg.data.get("aligned_dirs", None)
+    if aligned_dirs:
+        parts = [_project_ctc(train_ds), *_load_aligned_for_training(aligned_dirs, vocab)]
+        train_ds = concatenate_datasets(parts)
+        print(
+            f"Combined train corpus: {len(train_ds)} utts "
+            f"(speechocean762 + {len(aligned_dirs)} aligned set(s))."
+        )
 
     train_loader = DataLoader(
         train_ds,

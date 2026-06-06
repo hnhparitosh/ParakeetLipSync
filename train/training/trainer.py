@@ -84,6 +84,20 @@ def train(cfg) -> None:
         num_classes=vocab["num_classes"],
         gradient_checkpointing=cfg.model.gradient_checkpointing,
     )
+
+    # Phase 2: warm-start from a prior checkpoint (e.g. the Phase 1 best) so
+    # native-data training continues rather than restarting from the bare encoder.
+    init_from = cfg.training.get("init_from", None)
+    if init_from and Path(init_from).exists():
+        ckpt = torch.load(init_from, map_location="cpu")
+        if ckpt["num_classes"] != vocab["num_classes"]:
+            raise ValueError(
+                f"init_from class count {ckpt['num_classes']} != vocab "
+                f"{vocab['num_classes']}; vocab changed since that checkpoint."
+            )
+        model.load_state_dict(ckpt["model_state"])
+        print(f"Warm-started from {init_from}")
+
     train_loader, eval_loader = build_dataloaders(cfg, vocab)
 
     optimizer = AdamW(
