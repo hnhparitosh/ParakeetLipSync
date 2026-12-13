@@ -24,6 +24,7 @@ dependencies = [
     "g2p-en",
     "librosa",
     "soundfile",
+    "allosaurus",
 ]
 
 [tool.uv]

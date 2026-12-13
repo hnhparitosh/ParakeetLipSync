@@ -1,4 +1,4 @@
-"""Phase 2 smoke test: TextGrid parse, alignment, boundary error, beam decode.
+"""Smoke test: TextGrid parse, alignment, boundary error, beam decode.
 
 Pure-logic checks (no GPU, no datasets). Beam search needs `pyctcdecode`; if it
 isn't installed the beam check is skipped rather than failing.
@@ -11,7 +11,10 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
-from train.preprocessing.prepare_aligned import _intervals_to_phones, normalize_mfa_phone
+from train.preprocessing.prepare_aligned import (
+    _intervals_to_phones,
+    normalize_mfa_phone,
+)
 from train.preprocessing.textgrid import parse_textgrid, phone_tier
 from train.preprocessing.vocab import load_vocab
 from train.training.metrics import align_sequences, boundary_abs_errors
@@ -109,4 +112,4 @@ try:
 except ImportError:
     print("beam decode skipped (pyctcdecode not installed)")
 
-print("\nPHASE 2 SMOKE TEST PASSED")
+print("\nSMOKE TEST PASSED")

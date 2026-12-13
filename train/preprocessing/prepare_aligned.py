@@ -1,4 +1,4 @@
-"""MFA-aligned corpus -> CTC dataset with phoneme boundaries (Phase 2).
+"""MFA-aligned corpus -> CTC dataset with phoneme boundaries.
 
 Consumes a flat corpus of audio + MFA TextGrids (see
 `scripts/prepare_mfa_corpus.py` + the MFA run documented in `scripts/README.md`)
@@ -11,9 +11,9 @@ and emits an HF `Dataset` carrying, per utterance:
   utt_id      file stem
 
 Unlike speechocean762, this data has real per-phoneme boundaries, so it powers
-the Phase 2 boundary-error metric (see `scripts/eval_boundaries.py`) in addition
-to PER/CTC training. Works for any `english_us_arpa`-aligned corpus
-(LibriSpeech, VCTK, ...).
+the boundary-error metric (see `scripts/eval_boundaries.py`) in addition to
+PER/CTC training. Works for any `english_us_arpa`-aligned corpus (LibriSpeech,
+VCTK, ...).
 
 Run (from repo root), after MFA has produced TextGrids:
   python -m train.preprocessing.prepare_aligned \
@@ -96,12 +96,15 @@ def build_aligned_dataset(
             continue
         rows.append(
             {
-                "audio": str(audio_path),
-                "audio_path": str(audio_path),  # plain string: HF Audio cast strips dir
+                "audio": str(audio_path.resolve()),
+                "audio_path": str(audio_path.resolve()),  # absolute: collator uses this
                 "phones": phones,
                 "phone_ids": encode(phones, vocab),
                 "phone_spans": spans,
                 "utt_id": audio_path.stem,
+                # Corpus dirs are speaker dirs (LibriSpeech/VCTK/Common Voice),
+                # used by split_aligned.py for speaker-disjoint dev splits.
+                "speaker": audio_path.parent.name,
             }
         )
 

@@ -1,0 +1,69 @@
+# Common Voice robustness training config.
+#
+# Continues from the L2-balanced checkpoint on a broader, noisier mix:
+#   * MFA-aligned LibriSpeech train-clean-100 (27,950)
+#   * MFA-aligned speechocean762 train, 2x for L2 balance (4,480)
+#   * utterance-level speechocean762 train (2,240, CTC-only)
+#   * MFA-aligned Common Voice English subset (~60k utts, 100+ speakers)
+#
+# Common Voice adds recording conditions, microphones, accents and spontaneous
+# delivery (CC0; six train shards of CV17 English). Client IDs are held out for
+# the CV dev split, then bucketed into MFA speakers.
+#
+# Uses 10 ms output, frame-CE + auxiliary CTC, SpecAugment + speed perturbation,
+# cosine LR, differential encoder LR, gradient clipping, and speaker/client-
+# disjoint dev.
+model:
+  name: openai/whisper-base
+  output_hop_ms: 10
+  freeze_encoder_steps: 0
+  gradient_checkpointing: true
+  dropout: 0.1
+  attention_dropout: 0.1
+  activation_dropout: 0.0
+
+data:
+  dataset: mispeech/speechocean762
+  sample_rate: 16000
+  min_phone_accuracy: 0
+  vocab_path: train/vocab/phoneme_vocab.json
+  dev_utts: 250
+  dev_seed: 42
+  augment: true
+  speed_perturb: [0.9, 1.0, 1.1]
+  spec_freq_masks: 2
+  spec_freq_width: 16
+  spec_time_masks: 2
+  spec_time_width: 0.05
+  aligned_dirs:
+    - train/data/librispeech_aligned_train_ds
+    - train/data/s2o_aligned_train_ds
+    - train/data/s2o_aligned_train_ds   # 2x L2 oversampling
+    - train/data/cv_aligned_train_ds
+  aligned_dev_dirs:
+    - train/data/librispeech_aligned_dev_ds
+    - train/data/cv_aligned_dev_ds
+
+training:
+  batch_size: 8
+  gradient_accumulation_steps: 2
+  learning_rate: 3.0e-5
+  encoder_learning_rate: 3.0e-6
+  weight_decay: 0.01
+  warmup_steps: 300
+  scheduler: cosine
+  epochs: 3
+  fp16: true
+  num_workers: 8
+  blank_id: 0
+  zero_infinity: true
+  max_grad_norm: 1.0
+  ctc_weight: 1.0
+  frame_ce_weight: 0.75
+  output_dir: train/checkpoints/phase3
+  init_from: train/checkpoints/phase2_l2/best.pt
+  promote_best: null
+
+logging:
+  tensorboard_dir: train/runs/phase3
+  log_every: 50

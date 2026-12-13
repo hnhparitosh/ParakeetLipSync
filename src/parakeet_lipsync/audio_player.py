@@ -1,8 +1,8 @@
 """Audio player with position tracking and playback controls."""
 
-import time
 import threading
-from typing import Callable, Optional
+import time
+from collections.abc import Callable
 
 import librosa
 import numpy as np
@@ -13,23 +13,23 @@ class AudioPlayer:
     """Audio player with position tracking and seek functionality."""
 
     def __init__(self):
-        self.samples: Optional[np.ndarray] = None
-        self.sample_rate: Optional[int] = None
+        self.samples: np.ndarray | None = None
+        self.sample_rate: int | None = None
         self.duration: float = 0.0
 
         # Playback state
         self.is_playing: bool = False
         self.current_position: int = 0  # Position in samples
         self._play_start_sample: int = 0
-        self._play_end_sample: Optional[int] = None
+        self._play_end_sample: int | None = None
         self._play_start_time: float = 0.0
 
         # Callbacks
-        self._on_position_update: Optional[Callable[[float], None]] = None
-        self._on_playback_finished: Optional[Callable[[], None]] = None
+        self._on_position_update: Callable[[float], None] | None = None
+        self._on_playback_finished: Callable[[], None] | None = None
 
         # Position update thread
-        self._update_thread: Optional[threading.Thread] = None
+        self._update_thread: threading.Thread | None = None
         self._stop_update_thread: bool = False
 
     def load(self, file_path: str) -> tuple[np.ndarray, int]:

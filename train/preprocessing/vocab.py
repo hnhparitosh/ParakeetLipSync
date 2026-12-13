@@ -1,4 +1,4 @@
-"""Phoneme vocabulary contract for the LipSync CTC model (Phase 0).
+"""Phoneme vocabulary contract for the LipSync CTC model.
 
 Single source of truth for the phoneme inventory and the symbol<->id mapping.
 Generates and validates:
@@ -106,7 +106,7 @@ def validate() -> None:
     print(
         f"OK: {vocab['num_classes']} classes "
         f"({len(CMU_PHONEMES)} phonemes + blank + unk), "
-        f"{len(set(v for k, v in viseme.items() if k != BLANK))} distinct visemes."
+        f"{len({v for k, v in viseme.items() if k != BLANK})} distinct visemes."
     )
 
 

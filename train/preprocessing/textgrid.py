@@ -1,4 +1,4 @@
-"""Minimal Praat TextGrid reader for MFA output (Phase 2).
+"""Minimal Praat TextGrid reader for MFA output.
 
 Montreal Forced Aligner emits long-format `.TextGrid` files with two interval
 tiers, `words` and `phones`. We only need the `phones` tier (xmin/xmax/text per

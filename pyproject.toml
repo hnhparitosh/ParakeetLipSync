@@ -11,13 +11,8 @@ dependencies = [
     "numpy>=1.24.0",
     "allosaurus>=1.0.2",
     "pillow>=10.0.0",
-]
-
-[project.optional-dependencies]
-# Custom Whisper-CTC backend (PARAKEET_BACKEND=whisper). torch arrives via
-# allosaurus; this only adds the inference-time transformers dependency.
-# Install with: uv sync --extra model
-model = [
+    # Custom Whisper-CTC backend (the app's default). torch arrives via
+    # allosaurus; transformers provides the Whisper feature extractor/model.
     "transformers>=4.40",
 ]
 

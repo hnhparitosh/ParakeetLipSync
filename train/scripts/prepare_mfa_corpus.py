@@ -1,4 +1,4 @@
-"""Build a flat MFA corpus dir from LibriSpeech / VCTK (Phase 2).
+"""Build a flat MFA corpus dir from LibriSpeech / VCTK.
 
 MFA wants a corpus directory where each utterance is an audio file beside a
 `.lab` (or `.txt`) transcript of the *same stem*:

@@ -1,4 +1,4 @@
-"""Phase 1 smoke test: pure-logic checks + a CPU model forward.
+"""Smoke test: pure-logic checks + a CPU model forward.
 
 Run (from repo root):  uv run python -m train.scripts.smoke_test
 """
@@ -29,11 +29,21 @@ segs = greedy_ctc_collapse(seq)
 assert decode_ids(seq) == [s2i["HH"], s2i["AH"], s2i["L"], s2i["OW"]]
 print(f"collapse ok: {segs}")
 
-timeline = frames_to_timeline(segs, vocab)
+timeline = frames_to_timeline(segs, vocab, refine=False)
 assert timeline[0] == {"symbol": "HH", "start": 0.02, "end": 0.06}
-print(f"timeline ok: {timeline}")
+print(f"timeline ok (raw spans): {timeline}")
 
-viseme_map = json.load(open("train/vocab/viseme_map.json", encoding="utf-8"))
+# Refined timeline (default): boundaries at peak midpoints, full coverage.
+refined = frames_to_timeline(segs, vocab, total_frames=9)
+assert refined[0]["symbol"] == "HH" and refined[0]["start"] == 0.0
+assert abs(refined[-1]["end"] - 0.18) < 1e-9          # covers the full 9 frames
+from itertools import pairwise
+
+assert all(b["start"] == a["end"] for a, b in pairwise(refined))  # contiguous
+print(f"timeline ok (midpoint-refined): {refined}")
+
+with open("train/vocab/viseme_map.json", encoding="utf-8") as f:
+    viseme_map = json.load(f)
 visemes = phonemes_to_visemes(timeline, viseme_map)
 print(f"visemes ok: {visemes}")
 
@@ -50,4 +60,21 @@ model = WhisperCTC(num_classes=vocab["num_classes"])
 out = model(torch.randn(2, 80, 3000))
 assert tuple(out.shape) == (2, 1500, vocab["num_classes"]), out.shape
 print(f"model forward ok: logits {tuple(out.shape)}, d_model={model.d_model}")
+
+# Regression check: dropout must actually be applied. Setting config values
+# after from_pretrained is a no-op because Whisper captures them at construction.
+drop_model = WhisperCTC(
+    num_classes=vocab["num_classes"], dropout=0.1, attention_dropout=0.1
+)
+assert drop_model.encoder.dropout == 0.1, drop_model.encoder.dropout
+assert drop_model.encoder.layers[0].dropout == 0.1
+assert drop_model.encoder.layers[0].self_attn.dropout == 0.1
+print("regularisation ok: encoder/attention dropout = 0.1")
+
+# 10 ms output via the learned 2x upsampler (1500 -> 3000 frames).
+model10 = WhisperCTC(num_classes=vocab["num_classes"], output_hop_ms=10)
+out10 = model10(torch.randn(1, 80, 3000))
+assert tuple(out10.shape) == (1, 3000, vocab["num_classes"]), out10.shape
+assert model10.frame_duration == 0.01
+print(f"10 ms model forward ok: logits {tuple(out10.shape)}")
 print("\nSMOKE TEST PASSED")

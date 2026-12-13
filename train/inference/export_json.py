@@ -1,8 +1,8 @@
 """phoneme + viseme timeline JSON exporter.
 
 End-to-end: audio -> WhisperCTC logits -> greedy CTC decode -> phoneme timeline
--> Preston-Blair viseme timeline (adjacent equal visemes merged). Output matches
-the train.md success-criteria schema: {"phonemes": [...], "visemes": [...]}.
+-> Preston-Blair viseme timeline (adjacent equal visemes merged). Output schema:
+{"phonemes": [...], "visemes": [...]}.
 
 Run (from repo root):
   python -m train.inference.export_json path/to/audio.wav \
@@ -46,7 +46,14 @@ def export(audio_path: str, cfg) -> dict:
     logits, _duration = engine.logits(audio_path)
     pred_ids = logits.argmax(-1).tolist()
     segments = greedy_ctc_collapse(pred_ids, blank_id=vocab["blank_id"])
-    phonemes = frames_to_timeline(segments, vocab, cfg.output.frame_duration)
+    # Refined timestamps use the checkpoint's frame rate (20 ms or 10 ms); raw
+    # argmax spans are 1-2 frame spikes, not durations.
+    phonemes = frames_to_timeline(
+        segments,
+        vocab,
+        engine.frame_duration,
+        total_frames=logits.shape[0],
+    )
     visemes = (
         phonemes_to_visemes(phonemes, viseme_map)
         if cfg.output.merge_adjacent_visemes

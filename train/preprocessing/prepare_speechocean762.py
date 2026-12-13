@@ -8,8 +8,8 @@ The `phones` field is the *intended* pronunciation; `phones-accuracy` scores how
 well each was realized (0/1/2). `min_phone_accuracy` optionally drops low-scoring
 phones to reduce L2 label noise (default 0 = keep all).
 
-speechocean762 has NO phoneme timestamps: this supports CTC training + PER eval
-only. Boundary supervision arrives in Phase 2 (MFA).
+speechocean762 has NO phoneme timestamps, so it supports CTC training + PER
+evaluation only. Boundary supervision comes from MFA-aligned corpora.
 
 Run (from repo root):
   python -m train.preprocessing.prepare_speechocean762            # print stats
@@ -21,7 +21,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from datasets import Audio, load_dataset
+from datasets import Audio, Sequence, Value, load_dataset
 
 from train.preprocessing.vocab import encode, load_vocab, strip_stress
 
@@ -31,7 +31,7 @@ TARGET_SR = 16000
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _PROCESSED_DIR = _REPO_ROOT / "train" / "data" / "speechocean762_processed"
 
-_KEEP_COLUMNS = ("audio", "phones", "phone_ids", "text", "speaker")
+_KEEP_COLUMNS = ("audio", "phones", "phone_ids", "phone_spans", "text", "speaker")
 
 
 def extract_phones(words: list[dict], min_phone_accuracy: float = 0.0) -> list[str]:
@@ -70,10 +70,16 @@ def build_dataset(split: str, min_phone_accuracy: float = 0.0, vocab: dict | Non
         raw = extract_phones(example["words"], min_phone_accuracy)
         example["phones"] = [strip_stress(p) for p in raw]
         example["phone_ids"] = encode(raw, vocab)
+        # speechocean762 has no timestamps; frame-CE uses phone_spans from
+        # MFA-aligned corpora only.
+        example["phone_spans"] = []
         return example
 
     drop = [c for c in ds.column_names if c not in _KEEP_COLUMNS]
-    return ds.map(_map, remove_columns=drop, desc=f"prepare[{split}]")
+    ds = ds.map(_map, remove_columns=drop, desc=f"prepare[{split}]")
+    # Empty Python lists infer List(null); give the column the same type as the
+    # aligned datasets so they can be concatenated for training.
+    return ds.cast_column("phone_spans", Sequence(Sequence(Value("float64"))))
 
 
 def _print_stats(split: str, ds, vocab: dict) -> None:
