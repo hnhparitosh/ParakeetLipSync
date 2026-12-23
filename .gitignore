@@ -40,6 +40,21 @@ ENV/
 # Project specific
 example.py
 
+# Training artifacts
+train/data/
+train/checkpoints/
+train/runs/
+train/outputs/
+train/tools/
+train/analysis/
+*.pt
+*.ckpt
+*.onnx
+*.engine
+
+*.wav
+*.mp3
+
 # OS
 .DS_Store
 Thumbs.db

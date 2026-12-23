@@ -1,14 +1,24 @@
 import os
 from pathlib import Path
-from typing import Optional
 
 import dearpygui.dearpygui as dpg
 import numpy as np
 from PIL import Image
 
 from parakeet_lipsync.audio_player import AudioPlayer
+from parakeet_lipsync.exporters import (
+    EXPORT_FORMATS,
+    IMAGE_EXPORT,
+    export_as,
+    export_papagayo_images,
+    export_text,
+)
 from parakeet_lipsync.models import RecognitionResult
-from parakeet_lipsync.recognizer import PhonemeRecognizer
+from parakeet_lipsync.shape_sets import (
+    SHAPE_SET_LABELS,
+    default_shape_set,
+    get_shape_set,
+)
 
 
 class ParakeetApp:
@@ -16,25 +26,34 @@ class ParakeetApp:
 
     def __init__(self):
         self.audio_player = AudioPlayer()
-        self.recognizer = PhonemeRecognizer()
+        self._recognizer = None          # lazily created ONNX recognizer
 
-        self.current_file: Optional[str] = None
-        self.lipsync_result: Optional[RecognitionResult] = None
+        self.current_file: str | None = None
+        self.lipsync_result: RecognitionResult | None = None
         self.fps: int = 24
 
         # Waveform data
         self.waveform_x: list = []
         self.waveform_y: list = []
         self.cursor_position: float = 0.0
-        self._play_to_target: Optional[float] = None  # Target for "play to cursor"
+        self._play_to_target: float | None = None  # Target for "play to cursor"
 
         # Zoom state
         self._zoom_level: int = 1  # 1 = fit all, 2 = 2x zoom, 4 = 4x zoom, etc.
         self._view_start: float = 0.0  # Start of visible range in seconds
 
-        # Mouth shape textures
-        self._mouth_textures: dict[str, int] = {}
-        self._mouth_shapes_dir = Path(__file__).parent.parent.parent / "resources" / "mouthShapes"
+        # Mouth shape textures, lazy-loaded per target set.
+        self._mouth_textures: dict[str, dict[str, int]] = {}
+        resources_dir = Path(__file__).resolve().parent / "resources"
+        self._mouth_shapes_dir = resources_dir / "mouthShapes"
+        self._mouth_sets_dir = resources_dir / "mouthSets"
+        self.shape_set_key = default_shape_set().key
+        self.export_format = "text"
+        self.rhubarb_extended = "GHX"
+        self._shape_label_to_key = {v: k for k, v in SHAPE_SET_LABELS.items()}
+        self._format_label_to_key = {v[0]: k for k, v in EXPORT_FORMATS.items()}
+        self._export_item_tags: list[str] = []
+        self._texture_registry_tag = "mouth_texture_registry"
 
         # UI element tags
         self.file_label_tag = "file_label"
@@ -50,10 +69,20 @@ class ParakeetApp:
         self.audio_player.set_position_callback(self._on_position_update)
         self.audio_player.set_finished_callback(self._on_playback_finished)
 
+    def _get_recognizer(self):
+        """Lazily create and cache the custom ONNX recognizer."""
+        if self._recognizer is None:
+            from parakeet_lipsync.whisper_recognizer import WhisperCTCRecognizer
+
+            self._recognizer = WhisperCTCRecognizer()
+        return self._recognizer
+
     def run(self):
         """Run the application."""
         dpg.create_context()
-        self._load_mouth_textures()
+        with dpg.texture_registry(show=False, tag=self._texture_registry_tag):
+            pass
+        self._ensure_mouth_textures(self.shape_set_key)
         self._setup_ui()
         self._setup_theme()
 
@@ -64,45 +93,47 @@ class ParakeetApp:
         dpg.start_dearpygui()
         dpg.destroy_context()
 
-    def _load_mouth_textures(self):
-        """Load mouth shape images as textures."""
-        mouth_shapes = ["AI", "E", "FV", "L", "MBP", "O", "U", "WQ", "etc", "rest", "N"]
-
-        with dpg.texture_registry(show=False):
-            for shape in mouth_shapes:
-                image_path = self._mouth_shapes_dir / f"{shape}.jpg"
-                if image_path.exists():
-                    # Load image with PIL
-                    img = Image.open(image_path).convert("RGBA")
-                    width, height = img.size
-
-                    # Convert to flat list of floats (0-1 range)
-                    img_data = np.array(img).astype(np.float32) / 255.0
-                    img_data = img_data.flatten().tolist()
-
-                    # Create texture
-                    texture_id = dpg.add_static_texture(
-                        width=width,
-                        height=height,
-                        default_value=img_data,
-                        tag=f"texture_{shape}"
-                    )
-                    self._mouth_textures[shape] = texture_id
-
-        # Use 'rest' as fallback for missing shapes
-        if "rest" in self._mouth_textures:
-            for shape in mouth_shapes:
-                if shape not in self._mouth_textures:
-                    self._mouth_textures[shape] = self._mouth_textures["rest"]
-
     def _setup_theme(self):
-        """Set up application theme."""
-        with dpg.theme() as global_theme:
-            with dpg.theme_component(dpg.mvAll):
-                dpg.add_theme_style(dpg.mvStyleVar_FrameRounding, 4)
-                dpg.add_theme_style(dpg.mvStyleVar_WindowPadding, 10, 10)
-                dpg.add_theme_style(dpg.mvStyleVar_ItemSpacing, 8, 6)
+        """Set up the stock application theme."""
+        with dpg.theme() as global_theme, dpg.theme_component(dpg.mvAll):
+            dpg.add_theme_style(dpg.mvStyleVar_FrameRounding, 4)
+            dpg.add_theme_style(dpg.mvStyleVar_WindowPadding, 10, 10)
+            dpg.add_theme_style(dpg.mvStyleVar_ItemSpacing, 8, 6)
         dpg.bind_theme(global_theme)
+
+    def _ensure_mouth_textures(self, set_key: str) -> None:
+        """Load (once) the mouth images for a target shape set.
+
+        Missing target images fall back to the canonical Preston image for that
+        viseme, then to ``rest``. This lets a set ship only the shapes it needs.
+        """
+        if set_key in self._mouth_textures:
+            return
+        shape_set = get_shape_set(set_key)
+        reverse = shape_set.reverse_map()
+        textures: dict[str, int] = {}
+        for shape in shape_set.shapes:
+            image_path = shape_set.image_dir / f"{shape}{shape_set.image_ext}"
+            if not image_path.exists():
+                fallback = reverse.get(shape, "rest")
+                image_path = self._mouth_shapes_dir / f"{fallback}.jpg"
+            if not image_path.exists():
+                image_path = self._mouth_shapes_dir / "rest.jpg"
+            if not image_path.exists():
+                continue
+            img = Image.open(image_path).convert("RGBA")
+            width, height = img.size
+            img_data = (np.array(img).astype(np.float32) / 255.0).flatten().tolist()
+            textures[shape] = dpg.add_static_texture(
+                width=width,
+                height=height,
+                default_value=img_data,
+                tag=f"mouth_{set_key}_{shape}",
+                parent=self._texture_registry_tag,
+            )
+        if "rest" not in textures and textures:
+            textures["rest"] = next(iter(textures.values()))
+        self._mouth_textures[set_key] = textures
 
     def _setup_ui(self):
         """Set up the user interface."""
@@ -119,28 +150,30 @@ class ParakeetApp:
             dpg.add_file_extension(".mp3", color=(0, 255, 255, 255))
             dpg.add_file_extension(".*")
 
-        # Save file dialogs
+        # Generic export dialog (extension suggestions include every text target)
         with dpg.file_dialog(
                 directory_selector=False,
                 show=False,
-                callback=self._on_save_text,
-                tag="save_text_dialog",
+                callback=self._on_save_export,
+                tag="save_export_dialog",
                 width=600,
                 height=400,
                 default_filename="lipsync_output.txt"
         ):
-            dpg.add_file_extension(".txt", color=(255, 255, 0, 255))
+            for ext in sorted({ext for _, ext in EXPORT_FORMATS.values() if ext}):
+                dpg.add_file_extension(ext, color=(255, 215, 0, 255))
+            dpg.add_file_extension(".*")
 
+        # Papagayo image-sequence target writes into a directory.
         with dpg.file_dialog(
-                directory_selector=False,
+                directory_selector=True,
                 show=False,
-                callback=self._on_save_moho,
-                tag="save_moho_dialog",
+                callback=self._on_export_images_dir,
+                tag="export_images_dialog",
                 width=600,
                 height=400,
-                default_filename="lipsync_output.dat"
         ):
-            dpg.add_file_extension(".dat", color=(255, 128, 0, 255))
+            dpg.add_file_extension(".*")
 
         # Register keyboard shortcuts
         with dpg.handler_registry():
@@ -163,16 +196,29 @@ class ParakeetApp:
                     dpg.add_separator()
                     dpg.add_menu_item(
                         label="Save Output (Ctrl+S)",
-                        callback=lambda: dpg.show_item("save_text_dialog"),
+                        callback=self._open_export_dialog,
                         tag="save_menu_item",
                         enabled=False
                     )
-                    dpg.add_menu_item(
-                        label="Export Moho Timesheet",
-                        callback=lambda: dpg.show_item("save_moho_dialog"),
-                        tag="export_menu_item",
-                        enabled=False
-                    )
+                    with dpg.menu(label="Export"):
+                        for key, (label, _ext) in EXPORT_FORMATS.items():
+                            tag = f"export_item_{key}"
+                            dpg.add_menu_item(
+                                label=label,
+                                callback=self._export_menu_item,
+                                user_data=key,
+                                tag=tag,
+                                enabled=False,
+                            )
+                            self._export_item_tags.append(tag)
+                        dpg.add_separator()
+                        dpg.add_menu_item(
+                            label=IMAGE_EXPORT[0],
+                            callback=self._export_images_menu,
+                            tag="export_images_item",
+                            enabled=False,
+                        )
+                        self._export_item_tags.append("export_images_item")
                     dpg.add_separator()
                     dpg.add_menu_item(label="Exit", callback=lambda: dpg.stop_dearpygui())
 
@@ -193,6 +239,35 @@ class ParakeetApp:
                 dpg.add_spacer(width=20)
                 dpg.add_text("No audio loaded. Press Ctrl+O to open.", tag=self.file_label_tag)
 
+            # Shape / export controls
+            with dpg.group(horizontal=True):
+                dpg.add_text("Shapes:")
+                dpg.add_combo(
+                    tuple(SHAPE_SET_LABELS.values()),
+                    default_value=SHAPE_SET_LABELS[self.shape_set_key],
+                    width=160,
+                    tag="shape_set_combo",
+                    callback=self._on_shape_set_changed,
+                )
+                dpg.add_spacer(width=20)
+                dpg.add_text("Format:")
+                dpg.add_combo(
+                    tuple(label for label, _ext in EXPORT_FORMATS.values()),
+                    default_value=EXPORT_FORMATS["text"][0],
+                    width=208,
+                    tag="export_format_combo",
+                    callback=self._on_export_format_changed,
+                )
+                dpg.add_spacer(width=20)
+                dpg.add_text("Rhubarb:")
+                dpg.add_combo(
+                    ("GHX", "GH", "GX", "HX", "G", "H", "X", "none"),
+                    default_value=self.rhubarb_extended,
+                    width=70,
+                    tag="rhubarb_extended_combo",
+                    callback=self._on_rhubarb_extended_changed,
+                )
+
             dpg.add_spacer(height=10)
 
             # Waveform plot
@@ -203,37 +278,40 @@ class ParakeetApp:
                     no_menus=True,
                     no_box_select=True,
             ):
-                # X axis
-                dpg.add_plot_axis(dpg.mvXAxis, label="Time (s)", tag="waveform_x_axis", no_tick_marks=False)
-
-                # Y axis - locked
                 dpg.add_plot_axis(
-                    dpg.mvYAxis, label="", tag="waveform_y_axis",
+                    dpg.mvXAxis,
+                    label="Time (s)",
+                    tag="waveform_x_axis",
+                    no_tick_marks=False,
+                )
+                dpg.add_plot_axis(
+                    dpg.mvYAxis,
+                    label="",
+                    tag="waveform_y_axis",
                     no_tick_labels=True,
                     lock_min=True,
-                    lock_max=True
+                    lock_max=True,
                 )
                 dpg.set_axis_limits("waveform_y_axis", -1.1, 1.1)
 
-                # Placeholder waveform
                 dpg.add_line_series(
                     [0], [0],
                     parent="waveform_y_axis",
                     tag=self.waveform_series_tag
                 )
-                # Cursor line
                 dpg.add_vline_series(
                     [0],
                     parent="waveform_y_axis",
                     tag=self.cursor_line_tag
                 )
 
-            # Set up plot click handler for seeking (left click)
             with dpg.item_handler_registry(tag="plot_handler"):
-                dpg.add_item_clicked_handler(button=dpg.mvMouseButton_Left, callback=self._on_waveform_click)
+                dpg.add_item_clicked_handler(
+                    button=dpg.mvMouseButton_Left,
+                    callback=self._on_waveform_click,
+                )
             dpg.bind_item_handler_registry(self.waveform_plot_tag, "plot_handler")
 
-            # Horizontal scroll slider (for panning when zoomed)
             dpg.add_slider_float(
                 tag="waveform_scroll",
                 default_value=0,
@@ -308,7 +386,6 @@ class ParakeetApp:
             # Output section: text area on left, mouth shape on right
             dpg.add_text("Output:")
             with dpg.group(horizontal=True):
-                # Text area (takes most of the width)
                 dpg.add_input_text(
                     tag=self.output_text_tag,
                     multiline=True,
@@ -318,15 +395,14 @@ class ParakeetApp:
                     default_value="Load an audio file and click 'Process Audio' to generate lipsync data."
                 )
 
-                # Mouth shape display panel
                 with dpg.child_window(width=-1, height=-1, border=True, tag="mouth_shape_panel"):
                     dpg.add_text("Mouth Shape", color=(150, 150, 150))
                     dpg.add_separator()
                     dpg.add_spacer(height=10)
-                    # Mouth shape image
-                    if "rest" in self._mouth_textures:
+                    textures = self._mouth_textures.get(self.shape_set_key, {})
+                    if "rest" in textures:
                         dpg.add_image(
-                            self._mouth_textures["rest"],
+                            textures["rest"],
                             tag="mouth_shape_image",
                             width=150,
                             height=150
@@ -358,6 +434,8 @@ class ParakeetApp:
 
             # Clear previous lipsync data
             self.lipsync_result = None
+            self._set_export_items_enabled(False)
+            dpg.configure_item("save_menu_item", enabled=False)
             self._set_mouth_shape_image("rest")
             dpg.set_value("mouth_shape_name", "rest")
             dpg.set_value("mouth_shape_time", "Not processed")
@@ -387,7 +465,7 @@ class ParakeetApp:
             self._update_time_display()
 
             print(f"Loaded: {file_path}")
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - surfaced to the UI
             print(f"Error loading audio: {e}")
             dpg.set_value(self.file_label_tag, f"Error loading file: {e}")
 
@@ -441,7 +519,7 @@ class ParakeetApp:
         """Update cursor position on waveform."""
         dpg.set_value(self.cursor_line_tag, [[self.cursor_position], []])
 
-    def _update_time_display(self, position: Optional[float] = None):
+    def _update_time_display(self, position: float | None = None):
         """Update time display label."""
         current = position if position is not None else self.cursor_position
         total = self.audio_player.duration
@@ -591,8 +669,107 @@ class ParakeetApp:
         """Handle FPS change."""
         self.fps = app_data
 
+    def _on_shape_set_changed(self, sender, app_data):
+        key = self._shape_label_to_key.get(app_data)
+        if not key:
+            return
+        self.shape_set_key = key
+        self._ensure_mouth_textures(key)
+        self._update_mouth_shape_display(self.cursor_position)
+        if self.lipsync_result:
+            dpg.set_value(
+                self.output_text_tag,
+                export_text(self.lipsync_result, get_shape_set(key)),
+            )
+        print(f"Shape set: {app_data}")
+
+    def _on_export_format_changed(self, sender, app_data):
+        self.export_format = self._format_label_to_key.get(app_data, "text")
+
+    def _on_rhubarb_extended_changed(self, sender, app_data):
+        self.rhubarb_extended = "" if app_data == "none" else app_data
+
+    def _set_export_items_enabled(self, enabled: bool) -> None:
+        for tag in self._export_item_tags:
+            if dpg.does_item_exist(tag):
+                dpg.configure_item(tag, enabled=enabled)
+
+    def _default_export_name(self, fmt: str) -> str:
+        ext = EXPORT_FORMATS.get(fmt, ("", ".txt"))[1]
+        stem = Path(self.current_file).stem if self.current_file else "lipsync_output"
+        return f"{stem}{ext}"
+
+    def _open_export_dialog(self, sender=None, app_data=None, user_data=None):
+        if not self.lipsync_result:
+            return
+        if self.export_format == "papagayo_images":
+            dpg.show_item("export_images_dialog")
+            return
+        fmt = self.export_format
+        dpg.configure_item("save_export_dialog", default_filename=self._default_export_name(fmt))
+        dpg.show_item("save_export_dialog")
+
+    def _export_menu_item(self, sender, app_data, user_data):
+        fmt = user_data
+        if fmt not in EXPORT_FORMATS:
+            return
+        self.export_format = fmt
+        dpg.set_value("export_format_combo", EXPORT_FORMATS[fmt][0])
+        self._open_export_dialog()
+
+    def _export_images_menu(self, sender, app_data, user_data=None):
+        if not self.lipsync_result:
+            return
+        self.export_format = "papagayo_images"
+        dpg.show_item("export_images_dialog")
+
+    def _on_save_export(self, sender, app_data):
+        """Write the currently selected export format."""
+        if not app_data or "file_path_name" not in app_data or not self.lipsync_result:
+            return
+        fmt = self.export_format
+        if fmt not in EXPORT_FORMATS:
+            return
+        file_path = Path(app_data["file_path_name"])
+        ext = EXPORT_FORMATS[fmt][1]
+        if ext and file_path.suffix.lower() != ext:
+            file_path = file_path.with_suffix(ext)
+        shape_set = get_shape_set(self.shape_set_key)
+        sound_file = str(Path(self.current_file).resolve()) if self.current_file else ""
+        try:
+            text = export_as(
+                fmt,
+                self.lipsync_result,
+                shape_set,
+                sound_file=sound_file,
+                fps=self.fps,
+                rhubarb_extended=self.rhubarb_extended,
+                name=file_path.stem,
+            )
+            file_path.write_text(text, encoding="utf-8")
+            print(f"Exported {fmt} -> {file_path}")
+        except Exception as e:  # noqa: BLE001 - surfaced to the UI
+            print(f"Error exporting file: {e}")
+
+    def _on_export_images_dir(self, sender, app_data):
+        if not self.lipsync_result:
+            return
+        dir_path = app_data.get("file_path_name") or app_data.get("current_path")
+        if not dir_path:
+            return
+        try:
+            written = export_papagayo_images(
+                self.lipsync_result,
+                get_shape_set(self.shape_set_key),
+                dir_path,
+                self.fps,
+            )
+            print(f"Exported {len(written)} mouth images -> {dir_path}")
+        except Exception as e:  # noqa: BLE001 - surfaced to the UI
+            print(f"Error exporting images: {e}")
+
     def _on_process(self):
-        """Process audio for phoneme recognition."""
+        """Process the loaded audio with the custom Whisper-CTC ONNX model."""
         if not self.current_file:
             return
 
@@ -601,10 +778,13 @@ class ParakeetApp:
 
         def on_complete(result: RecognitionResult):
             self.lipsync_result = result
-            dpg.set_value(self.output_text_tag, result.to_string())
+            dpg.set_value(
+                self.output_text_tag,
+                export_text(result, get_shape_set(self.shape_set_key)),
+            )
             dpg.configure_item(self.process_btn_tag, enabled=True, label="Process Audio")
             dpg.configure_item("save_menu_item", enabled=True)
-            dpg.configure_item("export_menu_item", enabled=True)
+            self._set_export_items_enabled(True)
             print(f"Processing complete. Found {len(result)} phoneme steps.")
 
         def on_error(error: Exception):
@@ -612,30 +792,12 @@ class ParakeetApp:
             dpg.configure_item(self.process_btn_tag, enabled=True, label="Process Audio")
             print(f"Processing error: {error}")
 
-        self.recognizer.recognize_async(self.current_file, on_complete, on_error)
-
-    def _on_save_text(self, sender, app_data):
-        """Save lipsync output as text file."""
-        if app_data and "file_path_name" in app_data and self.lipsync_result:
-            file_path = app_data["file_path_name"]
-            try:
-                with open(file_path, "w", encoding="utf-8") as f:
-                    f.write(self.lipsync_result.to_string())
-                print(f"Saved to: {file_path}")
-            except Exception as e:
-                print(f"Error saving file: {e}")
-
-    def _on_save_moho(self, sender, app_data):
-        """Export lipsync data as Moho timesheet."""
-        if app_data and "file_path_name" in app_data and self.lipsync_result:
-            file_path = app_data["file_path_name"]
-            try:
-                moho_data = self.lipsync_result.export_as_moho_timesheet(self.fps)
-                with open(file_path, "w", encoding="utf-8") as f:
-                    f.write(moho_data)
-                print(f"Exported to: {file_path}")
-            except Exception as e:
-                print(f"Error exporting file: {e}")
+        try:
+            recognizer = self._get_recognizer()
+        except Exception as e:  # noqa: BLE001 - surfaced to the UI
+            on_error(e)
+            return
+        recognizer.recognize_async(self.current_file, on_complete, on_error)
 
     def _is_ctrl_down(self) -> bool:
         """Check if either Ctrl key is pressed."""
@@ -649,7 +811,7 @@ class ParakeetApp:
     def _shortcut_save(self, sender, app_data):
         """Handle Ctrl+S shortcut."""
         if self._is_ctrl_down() and self.lipsync_result:
-            dpg.show_item("save_text_dialog")
+            self._open_export_dialog()
 
     def _shortcut_play_pause(self, sender, app_data):
         """Handle Space shortcut for play/pause."""
@@ -681,8 +843,10 @@ class ParakeetApp:
 
         step = self.lipsync_result.get_shape_at(position)
         if step:
+            target = get_shape_set(self.shape_set_key).map(step.mouth_shape)
             self._set_mouth_shape_image(step.mouth_shape)
-            dpg.set_value("mouth_shape_name", step.mouth_shape)
+            label = target if target == step.mouth_shape else f"{target} ({step.mouth_shape})"
+            dpg.set_value("mouth_shape_name", label)
             dpg.set_value("mouth_shape_time", f"{step.start_time:.2f}s - {step.end_time:.2f}s")
         else:
             self._set_mouth_shape_image("rest")
@@ -690,15 +854,14 @@ class ParakeetApp:
             dpg.set_value("mouth_shape_time", "")
 
     def _set_mouth_shape_image(self, shape: str) -> None:
-        """Set the mouth shape image to the given shape."""
-        if shape in self._mouth_textures:
-            texture_id = self._mouth_textures[shape]
-        elif "rest" in self._mouth_textures:
-            texture_id = self._mouth_textures["rest"]
-        else:
+        """Set the mouth shape image to the current target set's shape."""
+        shape_set = get_shape_set(self.shape_set_key)
+        target = shape_set.map(shape)
+        self._ensure_mouth_textures(self.shape_set_key)
+        textures = self._mouth_textures.get(self.shape_set_key, {})
+        texture_id = textures.get(target) or textures.get("rest")
+        if texture_id is None:
             return
-
-        # Update the image texture
         if dpg.does_item_exist("mouth_shape_image"):
             dpg.configure_item("mouth_shape_image", texture_tag=texture_id)
 
@@ -708,7 +871,7 @@ class ParakeetApp:
             dpg.add_text("Parakeet Lipsync")
             dpg.add_text("Version 0.1.0")
             dpg.add_spacer(height=10)
-            dpg.add_text("A lip-syncing application using")
-            dpg.add_text("phoneme recognition with Allosaurus.")
+            dpg.add_text("A lip-syncing application using a")
+            dpg.add_text("custom Whisper-CTC ONNX model.")
             dpg.add_spacer(height=10)
             dpg.add_button(label="Close", callback=lambda s, a, u: dpg.delete_item(u), user_data=dpg.last_container())

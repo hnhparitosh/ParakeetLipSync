@@ -1,0 +1,41 @@
+# Training environment (virtual project: deps only, not packaged).
+# Run from the repo root: uv run --project train python -m train.<module>
+[project]
+name = "parakeet-lipsync-train"
+version = "0.0.0"
+description = "Training stack for the Parakeet LipSync phoneme model"
+requires-python = ">=3.10"
+dependencies = [
+    "torch",
+    "torchaudio",
+    "transformers",
+    "accelerate",
+    "datasets",
+    "jiwer",
+    "evaluate",
+    "hydra-core",
+    "omegaconf",
+    "tensorboard",
+    "tqdm",
+    "pyctcdecode",
+    "pandas",
+    "g2p-en",
+    "librosa",
+    "soundfile",
+    "onnx==1.18.0",
+    "onnxruntime>=1.23.2",
+]
+
+[tool.uv]
+package = false   # virtual project: install dependencies, don't build/install this
+
+# CUDA 12.8 wheels (RTX 50-series / Blackwell need sm_120 -> cu128+).
+# For a CPU-only training box, remove the sources/index block.
+[tool.uv.sources]
+torch = { index = "pytorch-cu128" }
+torchaudio = { index = "pytorch-cu128" }
+
+[[tool.uv.index]]
+name = "pytorch-cu128"
+url = "https://download.pytorch.org/whl/cu128"
+explicit = true

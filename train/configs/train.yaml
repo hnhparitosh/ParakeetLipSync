@@ -1,0 +1,55 @@
+# Bootstrap training config (speechocean762).
+#
+# Recipe:
+#   * dropout/attention_dropout 0.05 with no augmentation on 2.5k utterances.
+#   * cosine LR and a speaker-disjoint dev split (test is report-only).
+#   * differential LR: head 1e-4, pretrained encoder 5e-5, max_grad_norm 1.0.
+model:
+  name: openai/whisper-base   # encoder only; d_model=512 read from config
+  output_hop_ms: 20           # native 50 fps (20 ms)
+  freeze_encoder_steps: 500   # short warmup with frozen encoder, then unfreeze
+  gradient_checkpointing: true
+  dropout: 0.05
+  attention_dropout: 0.05
+  activation_dropout: 0.0
+
+data:
+  dataset: mispeech/speechocean762
+  sample_rate: 16000
+  min_phone_accuracy: 0       # 0 = keep all phones; raise to filter L2 noise
+  vocab_path: train/vocab/phoneme_vocab.json
+  dev_utts: 250               # held-out target; whole speakers are held out
+  dev_seed: 42
+  # No augmentation: the 2.5k-utt set underfits with it. Larger corpora can
+  # enable the fields below.
+  augment: false
+  speed_perturb: [0.9, 1.0, 1.1]
+  spec_freq_masks: 2
+  spec_freq_width: 16
+  spec_time_masks: 2
+  spec_time_width: 0.05
+
+training:
+  batch_size: 16              # throughput sweet spot on the 16 GB 5060 Ti
+  gradient_accumulation_steps: 1
+  learning_rate: 1.0e-4
+  encoder_learning_rate: 5.0e-5  # gentle fine-tune; avoids unfreeze blank-collapse
+  weight_decay: 0.01
+  warmup_steps: 500
+  scheduler: cosine            # linear | cosine
+  epochs: 15
+  fp16: true
+  num_workers: 8              # 12 cores; keeps augmentation/feature extraction fed
+  blank_id: 0
+  zero_infinity: true
+  max_grad_norm: 1.0          # prevents transient CTC blank-collapse after unfreeze
+  ctc_weight: 1.0              # CTC only; this corpus has no boundaries
+  frame_ce_weight: 0.0
+  output_dir: train/checkpoints/phase1
+  # Copy the best checkpoint to this path after each improvement (null = off).
+  # e.g. promote_best: train/checkpoints/best.pt
+  promote_best: null
+
+logging:
+  tensorboard_dir: train/runs/phase1
+  log_every: 50

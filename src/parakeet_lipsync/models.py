@@ -1,7 +1,7 @@
 """Data models for Parakeet Lipsync."""
 
+from collections.abc import Iterator
 from dataclasses import dataclass, field
-from typing import Iterator
 
 
 @dataclass
@@ -112,20 +112,33 @@ class RecognitionResult:
     def export_as_moho_timesheet(self, fps: int = 24) -> str:
         """Export as Moho/Anime Studio timesheet format.
 
+        Every frame from 1 to ceil(duration*fps) gets exactly one shape,
+        assigned by the shape active when the playhead *enters* the frame
+        (same rule as the live preview's get_shape_at), so the export never
+        has gaps (the old int(duration*fps) truncation dropped frames) and
+        matches what the user sees during playback. Frames before the first
+        step or after the last are 'rest'.
+
         Args:
             fps: Frames per second for the animation.
 
         Returns:
             Moho timesheet formatted string starting with 'MohoSwitch1'.
         """
-        frames: list[str] = []
+        import math
 
-        for step in self.steps:
-            start_frame = int(step.start_time * fps) + 1
-            end_frame = start_frame + int(step.duration * fps)
-            frames.extend(f"{i} {step.mouth_shape}" for i in range(start_frame, end_frame))
+        total_frames = max(1, math.ceil(self.duration * fps))
+        lines: list[str] = []
+        idx = 0
+        steps = self.steps
+        for i in range(total_frames):
+            t = i / fps
+            while idx < len(steps) and steps[idx].end_time <= t:
+                idx += 1
+            step = steps[idx] if idx < len(steps) and steps[idx].start_time <= t else None
+            lines.append(f"{i + 1} {step.mouth_shape if step else 'rest'}")
 
-        return "MohoSwitch1\n" + "\n".join(frames)
+        return "MohoSwitch1\n" + "\n".join(lines)
 
     def export_as_text(self) -> str:
         """Export as plain text format (alias for to_string)."""

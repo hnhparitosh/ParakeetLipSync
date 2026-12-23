@@ -1,0 +1,59 @@
+# Cautious Common Voice adaptation config.
+#
+# Keeps the L2-balanced recipe intact while adding Common Voice: one epoch at a
+# low LR with a reduced frame-CE weight, so CV is added without a large
+# representation shift.
+model:
+  name: openai/whisper-base
+  output_hop_ms: 10
+  freeze_encoder_steps: 0
+  gradient_checkpointing: true
+  dropout: 0.1
+  attention_dropout: 0.1
+  activation_dropout: 0.0
+
+data:
+  dataset: mispeech/speechocean762
+  sample_rate: 16000
+  min_phone_accuracy: 0
+  vocab_path: train/vocab/phoneme_vocab.json
+  dev_utts: 250
+  dev_seed: 42
+  augment: true
+  speed_perturb: [0.9, 1.0, 1.1]
+  spec_freq_masks: 2
+  spec_freq_width: 16
+  spec_time_masks: 2
+  spec_time_width: 0.05
+  aligned_dirs:
+    - train/data/librispeech_aligned_train_ds
+    - train/data/s2o_aligned_train_ds
+    - train/data/s2o_aligned_train_ds
+    - train/data/cv_aligned_train_ds
+  aligned_dev_dirs:
+    - train/data/librispeech_aligned_dev_ds
+    - train/data/cv_aligned_dev_ds
+
+training:
+  batch_size: 8
+  gradient_accumulation_steps: 2
+  learning_rate: 1.0e-5
+  encoder_learning_rate: 1.0e-6
+  weight_decay: 0.01
+  warmup_steps: 200
+  scheduler: cosine
+  epochs: 1
+  fp16: true
+  num_workers: 8
+  blank_id: 0
+  zero_infinity: true
+  max_grad_norm: 1.0
+  ctc_weight: 1.0
+  frame_ce_weight: 0.5
+  output_dir: train/checkpoints/phase3b
+  init_from: train/checkpoints/phase2_l2/best.pt
+  promote_best: null
+
+logging:
+  tensorboard_dir: train/runs/phase3b
+  log_every: 50

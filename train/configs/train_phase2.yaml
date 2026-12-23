@@ -1,0 +1,73 @@
+# Boundary-aware training config: speechocean762 + MFA-aligned LibriSpeech/VCTK.
+#
+# Recipe:
+#   * 10 ms output hop — a learned 2x upsampler halves the timing quantisation
+#     floor (Whisper natively emits 20 ms frames).
+#   * frame-level CE from MFA phone_spans (primary) + CTC (auxiliary). Silence
+#     and padding use ignore_index=-100; speechocean762 samples contribute no
+#     frame-CE because they have no boundaries.
+#   * dropout 0.1 + SpecAugment + speed perturbation.
+#   * cosine LR, speaker-disjoint dev selection.
+#   * optional aligned dev set for boundary F1@20ms (MFA pseudo-gold) logging.
+#
+# Data: `aligned_dirs` must point at a saved dataset from
+# train.preprocessing.prepare_aligned. Hold out an aligned set in
+# `aligned_dev_dirs` (e.g. run train/scripts/split_aligned.py) to get boundary
+# metrics during training, and keep the final test corpus untouched.
+model:
+  name: openai/whisper-base
+  output_hop_ms: 10           # 100 fps (10 ms) via 2x upsampling
+  freeze_encoder_steps: 0     # encoder already warmed up; train end-to-end
+  gradient_checkpointing: true
+  dropout: 0.1
+  attention_dropout: 0.1
+  activation_dropout: 0.0
+
+data:
+  dataset: mispeech/speechocean762
+  sample_rate: 16000
+  min_phone_accuracy: 0
+  vocab_path: train/vocab/phoneme_vocab.json
+  dev_utts: 250               # speaker-disjoint holdout from speechocean762 train
+  dev_seed: 42
+  # Training-only augmentation (dev/test stay clean).
+  augment: true
+  speed_perturb: [0.9, 1.0, 1.1]
+  spec_freq_masks: 2
+  spec_freq_width: 16
+  spec_time_masks: 2
+  spec_time_width: 0.05
+  # Saved datasets from train.preprocessing.prepare_aligned. Hold out an
+  # aligned set for boundary metrics (scripts/split_aligned.py).
+  aligned_dirs:
+    - train/data/librispeech_aligned_train_ds
+  aligned_dev_dirs:
+    - train/data/librispeech_aligned_dev_ds
+
+training:
+  batch_size: 8                # 8x2 keeps effective 16; 10 ms+CE is compute-bound
+  gradient_accumulation_steps: 2
+  learning_rate: 5.0e-5         # lower LR for continued/native-data training
+  encoder_learning_rate: 5.0e-6 # gentle encoder fine-tune (10x lower)
+  weight_decay: 0.01
+  warmup_steps: 500
+  scheduler: cosine             # linear-to-zero left the last epochs inert
+  epochs: 10
+  fp16: true
+  num_workers: 8
+  blank_id: 0
+  zero_infinity: true
+  max_grad_norm: 1.0
+  ctc_weight: 0.5               # CTC auxiliary ...
+  frame_ce_weight: 1.0          # ... frame-level CE primary (boundary supervision)
+  output_dir: train/checkpoints/phase2
+  # Optional warm start; the trainer warns and falls back to the bare
+  # pretrained encoder if this file is absent.
+  init_from: train/checkpoints/phase1/best.pt
+  # Copy the best checkpoint to this path after each improvement (null = off).
+  # e.g. promote_best: train/checkpoints/best.pt
+  promote_best: null
+
+logging:
+  tensorboard_dir: train/runs/phase2
+  log_every: 50
