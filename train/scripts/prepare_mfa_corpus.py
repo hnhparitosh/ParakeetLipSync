@@ -24,7 +24,7 @@ Run (from repo root):
   python -m train.scripts.prepare_mfa_corpus --dataset vctk \
       --src train/data/VCTK-Corpus-0.92 --out train/data/vctk_corpus
 
-Then align with MFA (see scripts/README.md), pointing `--tg-dir` of
+Then align with MFA, pointing `--tg-dir` of
 `prepare_aligned.py` at MFA's output.
 """
 
@@ -122,7 +122,7 @@ def main() -> None:
     builder = {"librispeech": build_librispeech, "vctk": build_vctk}[args.dataset]
     n = builder(src, out, args.copy)
     print(f"Prepared {n} utterances in {out} ({'copied' if args.copy else 'symlinked'}).")
-    print("Next: run MFA align (see train/scripts/README.md).")
+    print("Next: run MFA align on the corpus.")
 
 
 if __name__ == "__main__":

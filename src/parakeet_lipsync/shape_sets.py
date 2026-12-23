@@ -1,6 +1,6 @@
 """Mouth-shape / phoneme-set targets supported by Rhubarb and Papagayo-NG.
 
-The recognizers always emit the canonical Preston-Blair viseme names
+The recognizer always emits the canonical Preston-Blair viseme names
 ``AI, E, FV, L, MBP, O, U, WQ, etc, rest``.  Exporters and the preview map those
 to one of the target sets below:
 
@@ -18,11 +18,12 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-PRESTON_DIR = REPO_ROOT / "resources" / "mouthShapes"
-MOUTH_SETS_DIR = REPO_ROOT / "resources" / "mouthSets"
+PACKAGE_ROOT = Path(__file__).resolve().parent
+RESOURCES_DIR = PACKAGE_ROOT / "resources"
+PRESTON_DIR = RESOURCES_DIR / "mouthShapes"
+MOUTH_SETS_DIR = RESOURCES_DIR / "mouthSets"
 
-#: Canonical visemes emitted by both recognizers.
+#: Canonical visemes emitted by the recognizer.
 CANONICAL_SHAPES = ("AI", "E", "FV", "L", "MBP", "O", "U", "WQ", "etc", "rest")
 
 #: Extra source aliases some older results may contain.

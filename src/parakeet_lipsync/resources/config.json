@@ -1,0 +1,65 @@
+{
+  "name": "parakeet-lipsync-whisper-base-ctc-en-10ms",
+  "model_id": "parakeet-lipsync-whisper-base-ctc-en-10ms",
+  "model_type": "parakeet-lipsync-whisper-ctc",
+  "license": "mit",
+  "language": "en",
+  "base_model": "openai/whisper-base",
+  "architecture": {
+    "encoder": "Whisper-base encoder (6 layers, d_model 512)",
+    "upsample": "2x learned ConvTranspose1d + GELU + Conv1d",
+    "head": "Linear(512, 41) CTC head",
+    "output_hop_ms": 10,
+    "frame_rate_hz": 100,
+    "num_classes": 41,
+    "blank_id": 0,
+    "unk_id": 40,
+    "phones": "CMU-39 ARPABET (stress stripped)"
+  },
+  "audio": {
+    "sample_rate": 16000,
+    "channels": 1,
+    "chunk_seconds": 30,
+    "chunk_samples": 480000,
+    "n_fft": 400,
+    "hop_length": 160,
+    "n_mels": 80,
+    "window": "hann",
+    "mel_scale": "slaney",
+    "log_base": 10,
+    "dynamic_range_clamp": 8.0,
+    "normalization": "(log_mel + 4.0) / 4.0"
+  },
+  "inputs": {
+    "input_features": {
+      "dtype": "float32",
+      "shape": [
+        "batch",
+        80,
+        3000
+      ]
+    }
+  },
+  "outputs": {
+    "logits": {
+      "dtype": "float32",
+      "shape": [
+        "batch",
+        3000,
+        41
+      ]
+    }
+  },
+  "files": {
+    "onnx": "parakeet-lipsync-whisper-base-ctc-en-10ms.onnx",
+    "vocab": "phoneme_vocab.json",
+    "viseme_map": "viseme_map.json",
+    "checksums": "checksums.sha256",
+    "notice": "NOTICE.md",
+    "example": "inference_example.py"
+  },
+  "onnx": {
+    "opset": 17,
+    "dynamic_batch": true
+  }
+}

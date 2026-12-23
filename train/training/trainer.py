@@ -37,6 +37,7 @@ from transformers import (
     get_linear_schedule_with_warmup,
 )
 
+from train.exports.export_onnx import export_onnx
 from train.models.decoder import decode_ids, greedy_ctc_collapse, refine_segments
 from train.models.whisper_ctc import WhisperCTC
 from train.preprocessing.vocab import load_vocab
@@ -251,7 +252,7 @@ def _make_scheduler(name: str, optimizer, warmup: int, total_steps: int):
     return get_linear_schedule_with_warmup(optimizer, warmup, total_steps)
 
 
-def train(cfg) -> None:
+def train(cfg, export_onnx_path: str | None = None) -> None:
     if torch.cuda.is_available():
         torch.backends.cudnn.benchmark = True
     accelerator = Accelerator(
@@ -450,6 +451,12 @@ def train(cfg) -> None:
                     print(f"  promoted best.pt -> {promote_best}")
 
     save_checkpoint(output_dir / "last.pt", accelerator, model, vocab, cfg)
+
+    onnx_path = export_onnx_path or cfg.training.get("export_onnx", None)
+    if onnx_path and accelerator.is_main_process:
+        best_path = output_dir / "best.pt"
+        export_onnx(best_path if best_path.exists() else output_dir / "last.pt", onnx_path)
+
     if writer:
         writer.close()
     accelerator.print(
@@ -461,8 +468,14 @@ def train(cfg) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train WhisperCTC on CTC + frame CE.")
     parser.add_argument("--config", default="train/configs/train.yaml")
+    parser.add_argument(
+        "--export-onnx",
+        default=None,
+        metavar="PATH",
+        help="Export the best checkpoint to ONNX at this path after training.",
+    )
     args = parser.parse_args()
-    train(OmegaConf.load(args.config))
+    train(OmegaConf.load(args.config), export_onnx_path=args.export_onnx)
 
 
 if __name__ == "__main__":

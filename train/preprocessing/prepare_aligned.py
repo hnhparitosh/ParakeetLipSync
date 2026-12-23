@@ -1,7 +1,7 @@
 """MFA-aligned corpus -> CTC dataset with phoneme boundaries.
 
 Consumes a flat corpus of audio + MFA TextGrids (see
-`scripts/prepare_mfa_corpus.py` + the MFA run documented in `scripts/README.md`)
+`scripts/prepare_mfa_corpus.py`)
 and emits an HF `Dataset` carrying, per utterance:
 
   audio       undecoded {"bytes": None, "path": ...} (decoded in the collator)

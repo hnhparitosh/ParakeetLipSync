@@ -46,6 +46,7 @@ train/checkpoints/
 train/runs/
 train/outputs/
 train/tools/
+train/analysis/
 *.pt
 *.ckpt
 *.onnx

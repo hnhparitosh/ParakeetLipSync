@@ -4,9 +4,9 @@ import threading
 import time
 from collections.abc import Callable
 
-import librosa
 import numpy as np
 import sounddevice as sd
+import soundfile as sf
 
 
 class AudioPlayer:
@@ -35,7 +35,9 @@ class AudioPlayer:
     def load(self, file_path: str) -> tuple[np.ndarray, int]:
         """Load audio file and return samples and sample rate."""
         self.stop()
-        self.samples, self.sample_rate = librosa.load(file_path, sr=None)
+        samples, sample_rate = sf.read(file_path, dtype="float32", always_2d=True)
+        self.samples = samples.mean(axis=1) if samples.shape[1] > 1 else samples[:, 0]
+        self.sample_rate = int(sample_rate)
         self.duration = len(self.samples) / self.sample_rate if self.sample_rate else 0
         self.current_position = 0
         self._play_start_sample = 0

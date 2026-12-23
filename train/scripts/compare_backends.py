@@ -1,7 +1,7 @@
-"""Objective comparison: Custom Whisper-CTC vs Allosaurus vs Rhubarb Lip Sync.
+"""Objective comparison: Custom Whisper-CTC vs Rhubarb Lip Sync.
 
 Ground truth: MFA-aligned LibriSpeech phoneme boundaries converted to the
-Preston-Blair viseme set via viseme_map.json. All three backends produce
+Preston-Blair viseme set via viseme_map.json. Both backends produce
 Preston-Blair viseme timelines, so comparison is apples-to-apples at the
 viseme level.
 
@@ -21,7 +21,7 @@ Run (from repo root):
       --aligned-dir train/data/librispeech_aligned_ds --max 100
 
   # skip a backend:
-  uv run --extra model python train/scripts/compare_backends.py \
+  uv run --project train python train/scripts/compare_backends.py \
       --aligned-dir train/data/librispeech_aligned_ds --max 100 \
       --skip rhubarb
 """
@@ -54,7 +54,6 @@ from datasets import load_from_disk
 from parakeet_lipsync.mouth_shapes import (
     DEFAULT_MIN_SHAPE_DURATION,
     build_shape_timeline,
-    ipa_to_shape,
 )
 from train.inference.infer import CTCInference
 from train.models.decoder import greedy_ctc_collapse, refine_segments
@@ -239,47 +238,6 @@ def run_custom(engine: CTCInference, vocab: dict, viseme_map: dict,
 
 
 # ---------------------------------------------------------------------------
-# Backend: Allosaurus
-# ---------------------------------------------------------------------------
-
-_IPA_PB_PATH = _REPO_ROOT / "ipa_preston_blair.json"
-
-def _load_ipa_pb() -> dict[str, str]:
-    with open(_IPA_PB_PATH, encoding="utf-8") as f:
-        return json.load(f)
-
-
-def run_allosaurus(model, ipa_pb: dict, wav: str) -> BackendResult:
-    """Allosaurus with the shared IPA fallback + smoothing.
-
-    ipa_to_shape strips the diacritics Allosaurus adds (lʲ, s̪, tʰ, ...) before
-    giving up — without it, ~30 % of phones on real speech were unknown symbols
-    silently mapped to 'rest' (closed mouth), corrupting both the animation and
-    this comparison.
-    """
-    t0 = time.perf_counter()
-    wav, cleanup = _as_wav(wav)
-    try:
-        raw = model.recognize(wav, timestamp=True)
-        raw_spans: list[tuple[str, float, float]] = []
-        for line in raw.strip().split("\n"):
-            parts = line.split()
-            if len(parts) < 3:
-                continue
-            start, dur = float(parts[0]), float(parts[1])
-            raw_spans.append((ipa_to_shape(parts[2], ipa_pb), start, start + dur))
-        total = raw_spans[-1][2] if raw_spans else 0.0
-        spans = [VisemeSpan(v, s, e) for v, s, e in
-                 build_shape_timeline(raw_spans, total, DEFAULT_MIN_SHAPE_DURATION)]
-        return BackendResult("allosaurus", spans, time.perf_counter() - t0)
-    except Exception as e:  # noqa: BLE001 - harness collects backend failures
-        return BackendResult("allosaurus", error=str(e), infer_time=time.perf_counter() - t0)
-    finally:
-        if cleanup:
-            os.unlink(wav)
-
-
-# ---------------------------------------------------------------------------
 # Backend: Rhubarb
 # ---------------------------------------------------------------------------
 
@@ -418,7 +376,7 @@ def _report(accs: dict[str, Accumulator]) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Compare Custom / Allosaurus / Rhubarb on MFA-aligned data."
+        description="Compare Custom / Rhubarb on MFA-aligned data."
     )
     parser.add_argument("--aligned-dir", required=True,
                         help="path to librispeech_aligned_ds (from prepare_aligned.py)")
@@ -428,7 +386,7 @@ def main() -> None:
     parser.add_argument("--vocab", default=str(_DEFAULT_VOCAB))
     parser.add_argument("--viseme-map", default=str(_DEFAULT_VISEME))
     parser.add_argument("--skip", nargs="*", default=[],
-                        choices=["custom", "allosaurus", "rhubarb"],
+                        choices=["custom", "rhubarb"],
                         help="backends to skip")
     args = parser.parse_args()
 
@@ -454,17 +412,6 @@ def main() -> None:
             print(f"  [custom] Loading checkpoint {ckpt}...")
             custom_engine = CTCInference(str(ckpt))
             backends.append("custom")
-
-    allo_model = None
-    if "allosaurus" not in args.skip:
-        try:
-            from allosaurus.app import read_recognizer
-            print("  [allosaurus] Loading model...")
-            allo_model = read_recognizer()
-            ipa_pb = _load_ipa_pb()
-            backends.append("allosaurus")
-        except Exception as e:  # noqa: BLE001 - harness collects backend failures
-            print(f"  [allosaurus] Failed to load: {e} — skipping.")
 
     rhubarb_exe = None
     if "rhubarb" not in args.skip:
@@ -508,8 +455,6 @@ def main() -> None:
     runners: dict[str, Callable[[str], BackendResult]] = {}
     if custom_engine and "custom" in accs:
         runners["custom"] = lambda w: run_custom(custom_engine, vocab, viseme_map, w)
-    if allo_model and "allosaurus" in accs:
-        runners["allosaurus"] = lambda w: run_allosaurus(allo_model, ipa_pb, w)
     if rhubarb_exe and "rhubarb" in accs:
         runners["rhubarb"] = lambda w: run_rhubarb(rhubarb_exe, w)
 

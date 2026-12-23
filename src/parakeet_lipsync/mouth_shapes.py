@@ -1,36 +1,17 @@
-"""Shared mouth-shape timeline post-processing.
+"""Mouth-shape timeline post-processing.
 
-Both recognizers (Allosaurus IPA, custom Whisper-CTC ARPAbet) emit
-``(shape, start, end)`` spans. This module turns them into an animation-ready
-timeline with one consistent rule set, so backend A/B comparisons are meaningful:
+Converts raw ``(shape, start, end)`` spans into an animation-ready timeline:
 
   1. Merge adjacent equal shapes.
-  2. Enforce a minimum shape duration by merging short shapes into their
-     neighbour (prevents 20 ms flicker; measured on the Whisper-CTC backend:
-     5.3 -> 4.1 mouth-shape changes/second).
-  3. Fill gaps between shapes (and before/after the first/last shape) with
-     ``rest`` so every frame of the clip has a mouth shape. The UI already
-     falls back to ``rest`` for gaps; the Moho timesheet export did NOT, so
-     uncovered frames were simply missing.
-
-IPA lookup for the Allosaurus backend also lives here:
-``ipa_to_shape`` falls back to the base symbol when the emitted IPA carries
-diacritics Allosaurus likes to add (``lʲ pʲ tʲ s̪ ɾ ɴ ʏ tʂ ...``). Without this,
-~30 % of Allosaurus phones on real speech silently became ``rest`` (closed
-mouth) because they were absent from ``ipa_preston_blair.json``.
+  2. Enforce a minimum shape duration by merging short shapes into a neighbour
+     (prevents 20 ms flicker).
+  3. Fill gaps (including before/after the first/last shape) with ``rest`` so
+     every frame of the clip has a mouth shape.
 """
 
 from __future__ import annotations
 
-import json
-import re
-import sys
-import unicodedata
 from collections.abc import Iterable, Sequence
-from pathlib import Path
-
-REPO_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_IPA_MAP = REPO_ROOT / "ipa_preston_blair.json"
 
 #: Preston-Blair mouth shapes (+ "N" used by some sprite packs, + "rest").
 KNOWN_SHAPES = {"AI", "E", "FV", "L", "MBP", "O", "U", "WQ", "etc", "rest", "N"}
@@ -136,52 +117,6 @@ def build_shape_timeline(
         clean = floor_short_shapes(clean, min_duration)
         clean = merge_adjacent(clean)
     return fill_gaps(clean, total_duration) if not merge else clean
-
-
-# ---------------------------------------------------------------------------
-# IPA -> mouth shape (Allosaurus backend)
-# ---------------------------------------------------------------------------
-
-# Unicode ranges stripped when a symbol is not in the map: IPA combining
-# diacritics + modifier letters (aspiration, palatalisation, dentalization,
-# devoicing, length ...). Stripping them recovers the base phone, which is
-# what the mouth shape depends on anyway.
-_MODIFIER_RE = re.compile(
-    "[\u0300-\u036f\u02b0-\u02ff\ua700-\ua71f\u1d2c-\u1d6a]"
-)
-
-
-def _base_symbol(symbol: str) -> str:
-    """Strip IPA modifiers/diacritics: 'lʲ'->'l', 'b̞'->'b', 'oː'->'o'."""
-    stripped = _MODIFIER_RE.sub("", unicodedata.normalize("NFC", symbol))
-    return stripped or symbol
-
-
-def load_ipa_map(path: Path | None = None) -> dict[str, str]:
-    with open(path or DEFAULT_IPA_MAP, encoding="utf-8") as f:
-        return json.load(f)
-
-
-def ipa_to_shape(symbol: str, ipa_map: dict[str, str]) -> str:
-    """IPA symbol -> Preston-Blair shape, with graceful fallbacks.
-
-    Order: exact match -> modifiers stripped -> first-character base ->
-    'rest' (and a one-line warning, so unknown coverage is visible instead
-    of silently closing the mouth).
-    """
-    if symbol in ipa_map:
-        return ipa_map[symbol]
-    base = _base_symbol(symbol)
-    if base != symbol and base in ipa_map:
-        return ipa_map[base]
-    if len(base) > 1 and base[0] in ipa_map:  # diphthongs like 'uə' -> 'u'
-        return ipa_map[base[0]]
-    print(
-        f"[parakeet] warning: unknown IPA symbol {symbol!r} -> 'rest' "
-        f"(extend ipa_preston_blair.json)",
-        file=sys.stderr,
-    )
-    return "rest"
 
 
 # ---------------------------------------------------------------------------

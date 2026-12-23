@@ -14,7 +14,6 @@ from parakeet_lipsync.exporters import (
     export_text,
 )
 from parakeet_lipsync.models import RecognitionResult
-from parakeet_lipsync.recognizer import PhonemeRecognizer
 from parakeet_lipsync.shape_sets import (
     SHAPE_SET_LABELS,
     default_shape_set,
@@ -27,8 +26,7 @@ class ParakeetApp:
 
     def __init__(self):
         self.audio_player = AudioPlayer()
-        self.backend = "custom"          # "allosaurus" | "custom" (selected in UI)
-        self._recognizers: dict = {}     # lazily created, cached per backend
+        self._recognizer = None          # lazily created ONNX recognizer
 
         self.current_file: str | None = None
         self.lipsync_result: RecognitionResult | None = None
@@ -46,8 +44,9 @@ class ParakeetApp:
 
         # Mouth shape textures, lazy-loaded per target set.
         self._mouth_textures: dict[str, dict[str, int]] = {}
-        self._mouth_shapes_dir = Path(__file__).parent.parent.parent / "resources" / "mouthShapes"
-        self._mouth_sets_dir = Path(__file__).parent.parent.parent / "resources" / "mouthSets"
+        resources_dir = Path(__file__).resolve().parent / "resources"
+        self._mouth_shapes_dir = resources_dir / "mouthShapes"
+        self._mouth_sets_dir = resources_dir / "mouthSets"
         self.shape_set_key = default_shape_set().key
         self.export_format = "text"
         self.rhubarb_extended = "GHX"
@@ -70,20 +69,13 @@ class ParakeetApp:
         self.audio_player.set_position_callback(self._on_position_update)
         self.audio_player.set_finished_callback(self._on_playback_finished)
 
-    def _get_recognizer(self, name: str):
-        """Lazily create and cache the recognizer for a backend.
+    def _get_recognizer(self):
+        """Lazily create and cache the custom ONNX recognizer."""
+        if self._recognizer is None:
+            from parakeet_lipsync.whisper_recognizer import WhisperCTCRecognizer
 
-        ``name`` "custom" -> WhisperCTCRecognizer, else Allosaurus. Importing the
-        custom backend may raise (missing 'model' extra); the caller handles the
-        fallback to Allosaurus.
-        """
-        if name not in self._recognizers:
-            if name == "custom":
-                from parakeet_lipsync.whisper_recognizer import WhisperCTCRecognizer
-                self._recognizers[name] = WhisperCTCRecognizer()
-            else:
-                self._recognizers[name] = PhonemeRecognizer()
-        return self._recognizers[name]
+            self._recognizer = WhisperCTCRecognizer()
+        return self._recognizer
 
     def run(self):
         """Run the application."""
@@ -243,15 +235,6 @@ class ParakeetApp:
                     max_value=60,
                     width=80,
                     callback=self._on_fps_changed
-                )
-                dpg.add_spacer(width=20)
-                dpg.add_text("Model:")
-                dpg.add_combo(
-                    ("Allosaurus", "Custom"),
-                    default_value="Custom",
-                    width=120,
-                    tag="backend_combo",
-                    callback=self._on_backend_changed,
                 )
                 dpg.add_spacer(width=20)
                 dpg.add_text("No audio loaded. Press Ctrl+O to open.", tag=self.file_label_tag)
@@ -686,11 +669,6 @@ class ParakeetApp:
         """Handle FPS change."""
         self.fps = app_data
 
-    def _on_backend_changed(self, sender, app_data):
-        """Handle model backend selection from the dropdown."""
-        self.backend = "custom" if app_data == "Custom" else "allosaurus"
-        print(f"Backend set to: {self.backend}")
-
     def _on_shape_set_changed(self, sender, app_data):
         key = self._shape_label_to_key.get(app_data)
         if not key:
@@ -791,12 +769,7 @@ class ParakeetApp:
             print(f"Error exporting images: {e}")
 
     def _on_process(self):
-        """Process audio for phoneme recognition.
-
-        Uses the backend chosen in the dropdown. When "Custom" is selected and the
-        Whisper-CTC model fails (missing extra/checkpoint or a runtime error), it
-        falls back to Allosaurus automatically.
-        """
+        """Process the loaded audio with the custom Whisper-CTC ONNX model."""
         if not self.current_file:
             return
 
@@ -819,27 +792,12 @@ class ParakeetApp:
             dpg.configure_item(self.process_btn_tag, enabled=True, label="Process Audio")
             print(f"Processing error: {error}")
 
-        def run(name: str, fallback: bool):
-            try:
-                recognizer = self._get_recognizer(name)
-            except Exception as e:  # noqa: BLE001 - surfaced to the UI  # e.g. custom backend not importable
-                handle_failure(e, fallback)
-                return
-            on_err = (lambda e: handle_failure(e, fallback=True)) if fallback else on_error
-            recognizer.recognize_async(self.current_file, on_complete, on_err)
-
-        def handle_failure(error: Exception, fallback: bool):
-            if fallback:
-                print(f"Custom model unavailable ({error}); falling back to Allosaurus.")
-                dpg.set_value(
-                    self.output_text_tag,
-                    f"Custom model unavailable ({error}).\nFalling back to Allosaurus...",
-                )
-                run("allosaurus", fallback=False)
-            else:
-                on_error(error)
-
-        run("custom", fallback=True) if self.backend == "custom" else run("allosaurus", fallback=False)
+        try:
+            recognizer = self._get_recognizer()
+        except Exception as e:  # noqa: BLE001 - surfaced to the UI
+            on_error(e)
+            return
+        recognizer.recognize_async(self.current_file, on_complete, on_error)
 
     def _is_ctrl_down(self) -> bool:
         """Check if either Ctrl key is pressed."""
@@ -913,7 +871,7 @@ class ParakeetApp:
             dpg.add_text("Parakeet Lipsync")
             dpg.add_text("Version 0.1.0")
             dpg.add_spacer(height=10)
-            dpg.add_text("A lip-syncing application using")
-            dpg.add_text("phoneme recognition with Allosaurus.")
+            dpg.add_text("A lip-syncing application using a")
+            dpg.add_text("custom Whisper-CTC ONNX model.")
             dpg.add_spacer(height=10)
             dpg.add_button(label="Close", callback=lambda s, a, u: dpg.delete_item(u), user_data=dpg.last_container())

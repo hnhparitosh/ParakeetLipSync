@@ -12,7 +12,7 @@ Loads a trained checkpoint and a saved aligned dataset (from
     SuperSeg-style sequential matching — metrics.boundary_prf)
   * realtime factor (audio seconds / inference seconds)
 
-All boundary numbers are **MFA agreement**, not human gold (PLAN.md §0).
+All boundary numbers are **MFA agreement**, not human gold.
 
 Run (from repo root):
   python -m train.scripts.eval_boundaries \

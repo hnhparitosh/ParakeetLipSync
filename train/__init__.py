@@ -1,1 +1,1 @@
-"""LipSync model training package. See PLAN.md for the phased roadmap."""
+"""Training package for the custom Whisper-CTC phoneme model."""

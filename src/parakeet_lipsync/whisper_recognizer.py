@@ -1,41 +1,41 @@
-"""Phoneme recognition using the custom Whisper-CTC model.
+"""Phoneme recognition using the custom Whisper-CTC ONNX model.
 
-Drop-in alternative to ``PhonemeRecognizer``: same ``recognize`` /
-``recognize_async`` / ``is_processing`` surface, producing a ``RecognitionResult``
-with Preston-Blair mouth shapes. Selected via the app's "Model" -> "Custom"
-dropdown (with automatic Allosaurus fallback on failure).
+Loads an exported ONNX graph through ONNX Runtime (no PyTorch / Transformers)
+and produces Preston-Blair mouth shapes. Audio is processed in <=30 s chunks
+and the chunk timelines concatenated.
 
-``transformers`` and ``torch`` are installed with the app. Model artifacts
-default to the ``train/`` folder and can be overridden with env vars:
-    PARAKEET_MODEL_CKPT   -> checkpoint .pt   (auto: phase2_l2/best.pt,
-                                               phase3c/best.pt, phase2/best.pt,
-                                               phase1/best.pt, then legacy best.pt)
-    PARAKEET_VOCAB        -> phoneme_vocab.json       (default train/vocab/phoneme_vocab.json)
-    PARAKEET_VISEME_MAP   -> viseme_map.json          (default train/vocab/viseme_map.json)
+The ONNX model is downloaded from Hugging Face and cached locally on first use.
 
-The checkpoint's ``output_hop_ms`` drives frame trimming and timestamp
-conversion, so models trained at different frame rates load unchanged.
-
-Two behaviours fixed here:
-
-  * **30 s window**: WhisperFeatureExtractor silently truncates any input to
-    30 s. Audio is now processed in <= 30 s chunks and the per-chunk timelines
-    are concatenated, so long dialogue lines are no longer cut in half.
-  * **durations**: phone-CTC argmax emits 1-2 frame spikes (72 % of phones are
-    a single 20 ms frame), so raw segment extents are not durations. Segment
-    centres are used as anchors with boundaries at the midpoint between
-    adjacent anchors, then the shared ``mouth_shapes`` pipeline merges short
-    shapes and fills gaps with ``rest``.
+Environment overrides:
+    PARAKEET_MODEL_ONNX   -> use this local ONNX file instead of downloading
+    PARAKEET_CACHE_DIR    -> model cache directory
+    HF_TOKEN              -> optional Hugging Face token (private repo / rate limits)
+    PARAKEET_VOCAB        -> phoneme_vocab.json
+    PARAKEET_VISEME_MAP   -> viseme_map.json
 """
 
+from __future__ import annotations
+
+import hashlib
 import json
 import os
+import shutil
+import sys
 import threading
+import urllib.error
+import urllib.request
 from collections.abc import Callable
 from pathlib import Path
 
-import torch  # available via allosaurus; only imported when this backend is selected
+import numpy as np
+import onnxruntime as ort
 
+from parakeet_lipsync.features import (
+    CHUNK_SAMPLES,
+    SAMPLE_RATE,
+    load_audio,
+    log_mel_features,
+)
 from parakeet_lipsync.models import PhonemeStep, RecognitionResult
 from parakeet_lipsync.mouth_shapes import (
     DEFAULT_MIN_SHAPE_DURATION,
@@ -43,31 +43,73 @@ from parakeet_lipsync.mouth_shapes import (
     segments_midpoint_spans,
 )
 
-_REPO_ROOT = Path(__file__).resolve().parents[2]
-_DEFAULT_CKPT_CANDIDATES = (
-    _REPO_ROOT / "train" / "checkpoints" / "phase2_l2" / "best.pt",
-    _REPO_ROOT / "train" / "checkpoints" / "phase3c" / "best.pt",
-    _REPO_ROOT / "train" / "checkpoints" / "phase2" / "best.pt",
-    _REPO_ROOT / "train" / "checkpoints" / "phase1" / "best.pt",
-    _REPO_ROOT / "train" / "checkpoints" / "best.pt",
-)
-_DEFAULT_CKPT = _DEFAULT_CKPT_CANDIDATES[-1]
-_DEFAULT_VOCAB = _REPO_ROOT / "train" / "vocab" / "phoneme_vocab.json"
-_DEFAULT_VISEME = _REPO_ROOT / "train" / "vocab" / "viseme_map.json"
+_PACKAGE_ROOT = Path(__file__).resolve().parent
+HF_REPO_ID = "hnhparitosh/ParakeetLipSync"
+HF_MODEL_FILENAME = "parakeet-lipsync-whisper-base-ctc-en-10ms.onnx"
+HF_MODEL_URL = f"https://huggingface.co/{HF_REPO_ID}/resolve/main/{HF_MODEL_FILENAME}"
+HF_MODEL_SHA256 = "3ff66f92010ead445413842685611e38a0765f384d35b886da47b182c3fdba92"
+_DEFAULT_VOCAB = _PACKAGE_ROOT / "resources" / "vocab" / "phoneme_vocab.json"
+_DEFAULT_VISEME = _PACKAGE_ROOT / "resources" / "vocab" / "viseme_map.json"
+DEFAULT_HOP_MS = 20
 
 
-def _resolve_default_checkpoint() -> Path:
-    """Prefer the newest recipe checkpoint, falling back to the legacy best.pt."""
-    for candidate in _DEFAULT_CKPT_CANDIDATES:
-        if candidate.exists():
-            return candidate
-    return _DEFAULT_CKPT
+def _cache_dir() -> Path:
+    if env := os.environ.get("PARAKEET_CACHE_DIR"):
+        return Path(env)
+    if sys.platform == "win32":
+        base = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library" / "Caches"
+    else:
+        base = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
+    return base / "parakeet-lipsync"
 
-SAMPLE_RATE = 16000
-DEFAULT_HOP_MS = 20       # legacy checkpoints emit 50 fps
-#: Whisper's fixed analysis window; longer audio is chunked to this size.
-CHUNK_SECONDS = 30
-CHUNK_SAMPLES = CHUNK_SECONDS * SAMPLE_RATE
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _download_model(dest: Path) -> None:
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    token = os.environ.get("HF_TOKEN") or os.environ.get("HUGGINGFACE_HUB_TOKEN")
+    headers = {"User-Agent": "parakeet-lipsync"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    tmp = dest.with_suffix(dest.suffix + ".part")
+    print(f"Downloading {HF_REPO_ID}/{HF_MODEL_FILENAME} to {dest}...")
+    try:
+        request = urllib.request.Request(HF_MODEL_URL, headers=headers)
+        with urllib.request.urlopen(request) as response, open(tmp, "wb") as out:
+            shutil.copyfileobj(response, out, length=1024 * 1024)
+    except urllib.error.HTTPError as exc:
+        tmp.unlink(missing_ok=True)
+        hint = " Set HF_TOKEN if the Hugging Face repository is private." if exc.code in (401, 403) else ""
+        raise RuntimeError(
+            f"Failed to download {HF_REPO_ID}/{HF_MODEL_FILENAME}: HTTP {exc.code}.{hint}"
+        ) from exc
+    except Exception:
+        tmp.unlink(missing_ok=True)
+        raise
+    if dest.exists():
+        dest.unlink()
+    tmp.replace(dest)
+
+
+def _resolve_model_path() -> Path:
+    if env := os.environ.get("PARAKEET_MODEL_ONNX"):
+        return Path(env)
+    dest = _cache_dir() / HF_MODEL_FILENAME
+    if dest.is_file() and _sha256_file(dest) == HF_MODEL_SHA256:
+        return dest
+    _download_model(dest)
+    if _sha256_file(dest) != HF_MODEL_SHA256:
+        dest.unlink(missing_ok=True)
+        raise RuntimeError(f"Checksum mismatch for downloaded model: {HF_MODEL_FILENAME}")
+    return dest
 
 
 def _greedy_collapse(pred_ids: list[int], blank_id: int = 0) -> list[tuple[int, int, int]]:
@@ -88,58 +130,29 @@ def _greedy_collapse(pred_ids: list[int], blank_id: int = 0) -> list[tuple[int, 
     return segments
 
 
-def _build_model(model_name: str, num_classes: int, output_hop_ms: int = DEFAULT_HOP_MS):
-    """Minimal Whisper-encoder + CTC head matching the training architecture."""
-    from torch import nn
-    from transformers import WhisperConfig, WhisperModel
-
-    class _WhisperCTC(nn.Module):
-        def __init__(self):
-            super().__init__()
-            config = WhisperConfig.from_pretrained(model_name)
-            self.encoder = WhisperModel.from_pretrained(model_name, config=config).encoder
-            self.d_model = self.encoder.config.d_model
-            self.upsample = None
-            if output_hop_ms == 10:
-                self.upsample = nn.Sequential(
-                    nn.ConvTranspose1d(
-                        self.d_model, self.d_model, kernel_size=4, stride=2, padding=1
-                    ),
-                    nn.GELU(),
-                    nn.Conv1d(self.d_model, self.d_model, kernel_size=3, padding=1),
-                )
-            self.head = nn.Linear(self.d_model, num_classes)
-
-        def forward(self, features):
-            hidden = self.encoder(input_features=features).last_hidden_state
-            if self.upsample is not None:
-                hidden = self.upsample(hidden.transpose(1, 2)).transpose(1, 2)
-            return self.head(hidden)
-
-    return _WhisperCTC()
-
-
 class WhisperCTCRecognizer:
-    """Whisper-CTC phoneme recognizer with the PhonemeRecognizer interface."""
+    """Whisper-CTC phoneme recognizer backed by ONNX Runtime."""
 
     def __init__(
         self,
-        checkpoint: str | None = None,
+        model_path: str | None = None,
         vocab_path: str | None = None,
         viseme_map_path: str | None = None,
-        device: str | None = None,
+        providers: list[str] | None = None,
     ):
-        self._ckpt_path = Path(
-            checkpoint
-            or os.environ.get("PARAKEET_MODEL_CKPT")
-            or _resolve_default_checkpoint()
-        )
+        self._model_path = Path(model_path) if model_path else _resolve_model_path()
         self._vocab_path = Path(vocab_path or os.environ.get("PARAKEET_VOCAB", _DEFAULT_VOCAB))
-        self._viseme_path = Path(viseme_map_path or os.environ.get("PARAKEET_VISEME_MAP", _DEFAULT_VISEME))
-        self._device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+        self._viseme_path = Path(
+            viseme_map_path or os.environ.get("PARAKEET_VISEME_MAP", _DEFAULT_VISEME)
+        )
+        self._providers = providers or (
+            ["CUDAExecutionProvider", "CPUExecutionProvider"]
+            if "CUDAExecutionProvider" in ort.get_available_providers()
+            else ["CPUExecutionProvider"]
+        )
 
-        self._model = None
-        self._feature_extractor = None
+        self._session: ort.InferenceSession | None = None
+        self._input_name = "input_features"
         self._symbols: list[str] = []
         self._blank_id = 0
         self._viseme_map: dict[str, str] = {}
@@ -151,51 +164,41 @@ class WhisperCTCRecognizer:
         self._worker_thread: threading.Thread | None = None
 
     def _load_model(self):
-        if self._model is not None:
+        if self._session is not None:
             return
-        if not self._ckpt_path.exists():
+        if not self._model_path.exists():
             raise FileNotFoundError(
-                f"Model checkpoint not found at {self._ckpt_path}. Train it "
-                f"(see train/PLAN.md) or set PARAKEET_MODEL_CKPT."
+                f"ONNX model not found at {self._model_path}. "
+                "Set PARAKEET_MODEL_ONNX to a local model or check your network/cache."
             )
-        from transformers import WhisperFeatureExtractor
-
-        print(f"Loading Whisper-CTC model from {self._ckpt_path}...")
-        ckpt = torch.load(self._ckpt_path, map_location="cpu")
-        with open(self._vocab_path, encoding="utf-8") as f:
-            vocab = json.load(f)
-        self._symbols = vocab["symbols"]
-        self._blank_id = vocab["blank_id"]
-        with open(self._viseme_path, encoding="utf-8") as f:
-            self._viseme_map = json.load(f)
-
-        self._output_hop_ms = int(ckpt.get("output_hop_ms", DEFAULT_HOP_MS))
+        print(f"Loading Whisper-CTC ONNX model from {self._model_path}...")
+        session = ort.InferenceSession(str(self._model_path), providers=self._providers)
+        meta = session.get_modelmeta().custom_metadata_map
+        self._input_name = session.get_inputs()[0].name
+        self._output_hop_ms = int(meta.get("output_hop_ms", DEFAULT_HOP_MS))
         self._frame_duration = self._output_hop_ms / 1000.0
         self._samples_per_frame = SAMPLE_RATE * self._output_hop_ms // 1000
 
-        model = _build_model(
-            ckpt["model_name"], ckpt["num_classes"], self._output_hop_ms
-        )
-        model.load_state_dict(ckpt["model_state"])
-        model.to(self._device).eval()
-        self._model = model
-        self._feature_extractor = WhisperFeatureExtractor.from_pretrained(ckpt["model_name"])
+        with open(self._vocab_path, encoding="utf-8") as f:
+            vocab = json.load(f)
+        self._symbols = vocab["symbols"]
+        self._blank_id = int(vocab.get("blank_id", meta.get("blank_id", 0)))
+        with open(self._viseme_path, encoding="utf-8") as f:
+            self._viseme_map = json.load(f)
+
+        self._session = session
         print(f"Model loaded ({self._output_hop_ms} ms frames).")
 
-    def _decode_chunk(self, audio_chunk) -> list[tuple[str, float, float]]:
-        """One <= 30 s chunk -> shape spans (seconds, chunk-local)."""
-        features = self._feature_extractor(
-            audio_chunk, sampling_rate=SAMPLE_RATE, return_tensors="pt"
-        ).input_features.to(self._device)
+    def _decode_chunk(self, audio_chunk: np.ndarray) -> list[tuple[str, float, float]]:
+        """One <=30 s chunk -> shape spans (seconds, chunk-local)."""
+        assert self._session is not None
+        features = log_mel_features(audio_chunk)[None, :, :]
+        logits = self._session.run(None, {self._input_name: features})[0][0]  # [T, V]
 
-        with torch.no_grad():
-            logits = self._model(features).squeeze(0)  # [T, V]
-        # Keep only frames covering real audio (drop the 30 s padding region).
         n_frames = max(
             1, min(logits.shape[0], len(audio_chunk) // self._samples_per_frame)
         )
-        pred_ids = logits[:n_frames].argmax(-1).cpu().tolist()
-
+        pred_ids = logits[:n_frames].argmax(-1).tolist()
         segments = _greedy_collapse(pred_ids, self._blank_id)
         shape_of = lambda tok: self._viseme_map.get(self._symbols[tok], "rest")
         return segments_midpoint_spans(
@@ -204,10 +207,8 @@ class WhisperCTCRecognizer:
 
     def recognize(self, audio_path: str) -> RecognitionResult:
         """Synchronously recognize phonemes -> Preston-Blair mouth shapes."""
-        import librosa
-
         self._load_model()
-        audio, _ = librosa.load(audio_path, sr=SAMPLE_RATE, mono=True)
+        audio = load_audio(audio_path, SAMPLE_RATE)
         total_duration = len(audio) / SAMPLE_RATE
 
         spans: list[tuple[str, float, float]] = []
@@ -222,9 +223,12 @@ class WhisperCTCRecognizer:
             spans, total_duration, DEFAULT_MIN_SHAPE_DURATION
         ):
             result.add_step(
-                PhonemeStep(start_time=round(start, 4), duration=round(end - start, 4), mouth_shape=shape)
+                PhonemeStep(
+                    start_time=round(start, 4),
+                    duration=round(end - start, 4),
+                    mouth_shape=shape,
+                )
             )
-
         if len(result) == 0 or all(s.mouth_shape == "rest" for s in result.steps):
             raise RuntimeError(
                 f"Whisper-CTC produced no phonemes for '{Path(audio_path).name}'. "

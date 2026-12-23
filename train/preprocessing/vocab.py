@@ -7,7 +7,8 @@ Generates and validates:
 
 Inputs:
   - vocab/arpabet_ipa.json         (hand-authored ARPABET -> IPA bridge)
-  - ../ipa_preston_blair.json      (existing IPA -> Preston-Blair map, repo root)
+  - ../../src/parakeet_lipsync/resources/vocab/ipa_preston_blair.json
+                                   (IPA -> Preston-Blair map)
 
 Run (from repo root):
   python -m train.preprocessing.vocab build
@@ -35,7 +36,7 @@ UNK = "<unk>"
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _VOCAB_DIR = _REPO_ROOT / "train" / "vocab"
 _ARPABET_IPA_PATH = _VOCAB_DIR / "arpabet_ipa.json"
-_IPA_PB_PATH = _REPO_ROOT / "ipa_preston_blair.json"
+_IPA_PB_PATH = _REPO_ROOT / "src" / "parakeet_lipsync" / "resources" / "vocab" / "ipa_preston_blair.json"
 _VOCAB_PATH = _VOCAB_DIR / "phoneme_vocab.json"
 _VISEME_PATH = _VOCAB_DIR / "viseme_map.json"
 
